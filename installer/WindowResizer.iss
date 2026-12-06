@@ -1,6 +1,6 @@
 ﻿#define AppName "WindowResizer"
 #define AppDisplayName "窗口分辨率助手"
-#define AppVersion "0.1.0"
+#define AppVersion "0.1.1"
 #define AppPublisher "lsl1931"
 
 [Setup]

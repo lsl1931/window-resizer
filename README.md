@@ -6,11 +6,11 @@
 
 ## 下载与安装
 
-从 [GitHub Releases](https://github.com/lsl1931/window-resizer/releases/latest) 下载 `WindowResizer-Setup-0.1.0.exe`。
+从 [GitHub Releases](https://github.com/lsl1931/window-resizer/releases/latest) 下载 `WindowResizer-Setup-0.1.1.exe`。
 
 安装包为当前用户安装，不需要管理员权限。安装后会创建桌面和开始菜单快捷方式，并注册标准卸载入口。
 
-> 当前安装包未进行代码签名。Windows SmartScreen 可能显示“未知发布者”，这是未签名软件的常见提示。
+> 程序启动时会请求管理员权限（UAC），这是为了调整全屏或受保护的游戏窗口。当前安装包未进行代码签名，Windows SmartScreen 可能显示“未知发布者”。
 
 ## 功能
 
@@ -47,11 +47,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
 ```
 
-输出：`dist\installer\WindowResizer-Setup-0.1.0.exe`
+输出：`dist\installer\WindowResizer-Setup-0.1.1.exe`
 
 ## 项目结构
 
 - `src/WindowResizer.cs`：单文件 WinForms 程序。
+- `src/WindowResizer.manifest`：声明管理员权限，用于操作全屏游戏窗口。
 - `tests/GeometryTests.cs`：尺寸和位置计算测试。
 - `assets/logo.svg`：Logo 矢量源文件。
 - `assets/logo.png`：Logo 预览图。

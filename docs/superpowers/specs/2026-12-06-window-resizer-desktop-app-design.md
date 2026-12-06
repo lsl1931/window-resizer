@@ -34,6 +34,10 @@
 - 标题、步骤、输入、快捷项和最终操作形成稳定的从上到下、从左到右阅读路径。
 - 应用图标采用“窗口 + 居中目标”Logo，并嵌入程序、安装器和快捷方式。
 
+## 权限与全屏游戏
+
+部分全屏游戏或受保护窗口运行在更高权限级别。程序通过应用清单请求管理员权限（UAC），与旧版 Python 脚本的 RUNASADMIN 行为一致，否则 `SetWindowPos` 会返回 Windows 错误 5（拒绝访问）。
+
 ## 技术实现
 
 - C# 5 单文件 WinForms 程序，目标 .NET Framework 4.8。
@@ -57,6 +61,6 @@
 
 - 仓库：`lsl1931/window-resizer`
 - 可见性：公开
-- 版本：`v0.1.0`
-- 安装包：`WindowResizer-Setup-0.1.0.exe`
+- 版本：`v0.1.1`
+- 安装包：`WindowResizer-Setup-0.1.1.exe`
 - 安装包未签名，SmartScreen 可能提示未知发布者。

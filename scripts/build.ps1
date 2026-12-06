@@ -18,6 +18,7 @@ if (-not $SkipTests) {
 
 $exe = Join-Path $dist 'WindowResizer.exe'
 $icon = '/win32icon:' + (Join-Path $root 'assets\icon.ico')
-& $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- $icon /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:$exe $source
+$manifest = '/win32manifest:' + (Join-Path $root 'src\WindowResizer.manifest')
+& $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- $icon $manifest /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:$exe $source
 if ($LASTEXITCODE -ne 0) { throw '程序编译失败' }
 Get-Item -LiteralPath $exe | Select-Object FullName,Length,LastWriteTime | Format-List

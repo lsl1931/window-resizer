@@ -12,8 +12,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("窗口分辨率与居中工具")]
 [assembly: AssemblyCompany("lsl1931")]
 [assembly: AssemblyProduct("窗口分辨率助手")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.1.1.0")]
+[assembly: AssemblyFileVersion("0.1.1.0")]
 
 namespace WindowResizer
 {
@@ -74,6 +74,7 @@ namespace WindowResizer
 
     internal static class Native
     {
+        internal static int LastMoveError;
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TOOLWINDOW = 0x80;
         private const uint WM_NULL = 0;
@@ -115,7 +116,7 @@ namespace WindowResizer
         private static extern bool IsZoomed(IntPtr hwnd);
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hwnd, int command);
-        [DllImport("user32.dll")]
+        [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y,
             int width, int height, uint flags);
         [DllImport("dwmapi.dll")]
@@ -184,8 +185,11 @@ namespace WindowResizer
 
         internal static bool Move(IntPtr hwnd, Rectangle target)
         {
-            return SetWindowPos(hwnd, IntPtr.Zero, target.Left, target.Top,
+            LastMoveError = 0;
+            bool moved = SetWindowPos(hwnd, IntPtr.Zero, target.Left, target.Top,
                 target.Width, target.Height, SWP_NOZORDER | SWP_NOACTIVATE);
+            if (!moved) LastMoveError = Marshal.GetLastWin32Error();
+            return moved;
         }
 
         private static bool IsCloaked(IntPtr hwnd)
@@ -398,7 +402,7 @@ namespace WindowResizer
             subtitle.Location = new Point(110, 61);
             header.Controls.Add(subtitle);
 
-            Label version = Ui.Label("v0.1.0", 9F, Ui.Muted);
+            Label version = Ui.Label("v0.1.1", 9F, Ui.Muted);
             version.AutoSize = false;
             version.Size = new Size(82, 30);
             version.TextAlign = ContentAlignment.MiddleCenter;
@@ -700,11 +704,19 @@ namespace WindowResizer
             centerCheck.Font = Ui.Font(9.8F, FontStyle.Bold);
             centerCheck.ForeColor = Ui.Text;
             centerCheck.FlatStyle = FlatStyle.Flat;
-            centerCheck.AutoSize = true;
+            centerCheck.AutoSize = false;
+            centerCheck.Dock = DockStyle.Fill;
+            centerCheck.TextAlign = ContentAlignment.MiddleLeft;
+            centerCheck.Cursor = Cursors.Hand;
             centerCheck.Margin = new Padding(0);
             layout.Controls.Add(centerCheck, 0, 0);
             centerHelp.Dock = DockStyle.Fill;
             centerHelp.Padding = new Padding(2, 2, 0, 0);
+            centerHelp.Cursor = Cursors.Hand;
+            centerHelp.Click += delegate
+            {
+                if (centerCheck.Enabled) centerCheck.Checked = !centerCheck.Checked;
+            };
             layout.Controls.Add(centerHelp, 0, 1);
             return layout;
         }
@@ -1032,7 +1044,7 @@ namespace WindowResizer
             Rectangle target = Geometry.TargetRect(area, bounds, width, height, centerCheck.Checked);
             if (!Native.Move(item.Handle, target))
             {
-                SetStatus("调整失败，窗口可能已关闭", true);
+                SetStatus(Native.LastMoveError == 5 ? "权限不足：请以管理员身份运行后再调整" : "调整失败，窗口可能已关闭", true);
                 return;
             }
             currentSizeLabel.Text = "当前 " + width + " × " + height;
@@ -1055,7 +1067,7 @@ namespace WindowResizer
             Rectangle target = Geometry.CenterIn(area, bounds);
             if (!Native.Move(item.Handle, target))
             {
-                SetStatus("居中失败，窗口可能已关闭", true);
+                SetStatus(Native.LastMoveError == 5 ? "权限不足：请以管理员身份运行后再调整" : "居中失败，窗口可能已关闭", true);
                 return;
             }
             SetStatus("已将 " + item.Title + " 居中，尺寸保持不变", false);
