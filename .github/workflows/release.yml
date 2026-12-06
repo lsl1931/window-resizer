@@ -42,5 +42,5 @@ jobs:
           if ($releaseExists) {
             gh release upload $tag $asset --clobber
           } else {
-            gh release create $tag $asset --title "窗口分辨率助手 0.1.1" --notes-file ".github\release-notes.md"
+            gh release create $tag $asset --title "WindowResizer $tag" --notes-file ".github\release-notes.md"
           }
