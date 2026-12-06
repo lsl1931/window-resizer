@@ -38,5 +38,5 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $asset --clobber
           } else {
-            gh release create $tag $asset --title "WindowResizer 0.1.0" --notes "首个公开版本：自由分辨率、可选居中、快捷分辨率与仅居中。"
+            gh release create $tag $asset --title "WindowResizer 0.1.0" --notes-file ".github\release-notes.md"
           }
