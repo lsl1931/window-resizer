@@ -34,8 +34,12 @@ jobs:
           $tag = "${{ github.ref_name }}"
           $asset = "dist\installer\WindowResizer-Setup-0.1.0.exe"
           if (-not (Test-Path -LiteralPath $asset)) { throw "Missing installer: $asset" }
+          $oldPreference = $ErrorActionPreference
+          $ErrorActionPreference = 'SilentlyContinue'
           gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $oldPreference
+          if ($releaseExists) {
             gh release upload $tag $asset --clobber
           } else {
             gh release create $tag $asset --title "WindowResizer 0.1.0" --notes-file ".github\release-notes.md"
