@@ -1,27 +1,64 @@
-# WindowResizer
+<p align="center"><img src="assets/logo.png" width="112" alt="WindowResizer logo"></p>
 
-Windows 窗口居中工具。选择一个已打开的窗口后，可以：
+<h1 align="center">窗口分辨率助手</h1>
 
-- **仅居中**：保留窗口当前尺寸，只移动到所在屏幕的工作区中心。
-- **4:3 居中**：按屏幕工作区选择最大的 4:3 尺寸，然后居中。
+<p align="center">选择任意窗口，自由设置宽高，需要时移动到屏幕中央。</p>
+
+## 下载与安装
+
+从 [GitHub Releases](https://github.com/lsl1931/window-resizer/releases/latest) 下载 `WindowResizer-Setup-0.1.0.exe`。
+
+安装包为当前用户安装，不需要管理员权限。安装后会创建桌面和开始菜单快捷方式，并注册标准卸载入口。
+
+> 当前安装包未进行代码签名。Windows SmartScreen 可能显示“未知发布者”，这是未签名软件的常见提示。
+
+## 功能
+
+- **自由分辨率**：输入 `1–10000` 之间的整数宽度和高度。
+- **可选居中**：勾选后调整尺寸并居中；不勾选时保留窗口当前位置。
+- **快捷分辨率**：
+  - 4:3：1920×1440、1600×1200、1280×960
+  - 16:9：1920×1080、1600×900、1280×720
+- 点击快捷分辨率只填入输入框，不会立即修改窗口。
+- **仅居中**：保持当前尺寸，只移动窗口。
+- **超大尺寸提醒**：目标尺寸超过当前屏幕工作区时显示提醒，但不会阻止执行。
+- 刷新窗口列表时保留仍然存在的已选窗口。
+
+![窗口分辨率助手界面](docs/design/window-resizer-implemented.png)
 
 ## 系统要求
 
-Windows 10/11 x64。程序使用系统自带的 .NET Framework 4.8，不包含或安装 Python。
+- Windows 10/11 x64
+- .NET Framework 4.8（Windows 10/11 已内置）
 
-## 开发运行
+## 本地构建
+
+运行程序和几何测试：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
-.\dist\WindowResizer.exe
 ```
 
-构建脚本会先运行尺寸计算测试，再生成 `dist\WindowResizer.exe`。构建产物不会提交到 Git。
+输出：`dist\WindowResizer.exe`
 
-## 当前体积
+生成安装包需要 Inno Setup 6：
 
-- 生产源码：约 10.5 KB，288 行。
-- 可执行文件：约 10 KB。
-- 当前版本：0.1.0 开发版。
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
+```
 
-源码和程序无法按字面压缩到原版的 1/1000：原源码只有 14,576 字节，1/1000 约等于 15 字节。当前实现已经改为不携带 Python 运行时的原生桌面方案，并移除了固定 1920x1440 选项和多余界面。
+输出：`dist\installer\WindowResizer-Setup-0.1.0.exe`
+
+## 项目结构
+
+- `src/WindowResizer.cs`：单文件 WinForms 程序。
+- `tests/GeometryTests.cs`：尺寸和位置计算测试。
+- `assets/logo.svg`：Logo 矢量源文件。
+- `assets/logo.png`：Logo 预览图。
+- `assets/icon.ico`：Windows 多尺寸图标。
+- `installer/WindowResizer.iss`：Inno Setup 安装器配置。
+- `installer/ChineseSimplified.isl`：安装器简体中文语言文件。
+- `scripts/build.ps1`：测试并构建主程序。
+- `scripts/build-installer.ps1`：构建安装包。
+- `scripts/build-icon.ps1`：从 Logo PNG 生成多尺寸 ICO。
+- `.github/workflows/release.yml`：标签触发的自动发布流程。

@@ -4,7 +4,16 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Diagnostics;
+using System.Reflection;
 using System.Windows.Forms;
+
+[assembly: AssemblyTitle("WindowResizer")]
+[assembly: AssemblyDescription("窗口分辨率与居中工具")]
+[assembly: AssemblyCompany("lsl1931")]
+[assembly: AssemblyProduct("窗口分辨率助手")]
+[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyFileVersion("0.1.0.0")]
 
 namespace WindowResizer
 {
@@ -48,7 +57,18 @@ namespace WindowResizer
     {
         public readonly IntPtr Handle;
         public readonly string Title;
-        public WindowItem(IntPtr handle, string title) { Handle = handle; Title = title; }
+        public readonly string ProcessName;
+        public readonly int Width;
+        public readonly int Height;
+        public WindowItem(IntPtr handle, string title, string processName, int width, int height)
+        {
+            Handle = handle;
+            Title = title;
+            ProcessName = processName;
+            Width = width;
+            Height = height;
+        }
+        public string SizeText { get { return Width + "×" + Height; } }
         public override string ToString() { return Title; }
     }
 
@@ -82,6 +102,8 @@ namespace WindowResizer
         private static extern int GetWindowLong(IntPtr hwnd, int index);
         [DllImport("user32.dll")]
         private static extern IntPtr GetShellWindow();
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
         [DllImport("user32.dll")]
         private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
         [DllImport("user32.dll")]
@@ -123,7 +145,13 @@ namespace WindowResizer
                 if (rect.Right - rect.Left < 120 || rect.Bottom - rect.Top < 80) return true;
                 StringBuilder title = new StringBuilder(length + 1);
                 GetWindowText(hwnd, title, title.Capacity);
-                result.Add(new WindowItem(hwnd, title.ToString()));
+                string processName = "";
+                uint processId;
+                GetWindowThreadProcessId(hwnd, out processId);
+                try { processName = Process.GetProcessById((int)processId).ProcessName + ".exe"; }
+                catch { }
+                result.Add(new WindowItem(hwnd, title.ToString(), processName,
+                    rect.Right - rect.Left, rect.Bottom - rect.Top));
                 return true;
             }, IntPtr.Zero);
             return result;
@@ -267,34 +295,36 @@ namespace WindowResizer
         };
 
         private readonly ListBox windowList = new ListBox();
-        private readonly Label countLabel = Ui.Label("0 个窗口", 8.5F, Ui.Muted);
-        private readonly Label currentSizeLabel = Ui.Label("未选择", 8.5F, Ui.Muted);
+        private readonly Label countLabel = Ui.Label("0 个窗口", 9F, Ui.Muted);
+        private readonly Label currentSizeLabel = Ui.Label("未选择", 9F, Ui.Muted);
         private readonly TextBox widthInput = MakeSizeInput();
         private readonly TextBox heightInput = MakeSizeInput();
         private readonly CheckBox centerCheck = new CheckBox();
-        private readonly Label centerHelp = Ui.Label("", 8.5F, Ui.Muted);
+        private readonly Label centerHelp = Ui.Label("", 9F, Ui.Muted);
         private readonly Button applyButton = new Button();
         private readonly Button centerButton = new Button();
-        private readonly Label statusText = Ui.Label("请选择一个窗口开始", 9F, Ui.Muted);
+        private readonly Label statusText = Ui.Label("请选择一个窗口开始", 9.2F, Ui.Muted);
         private readonly Label statusDot = Ui.Label("●", 9F, Ui.Success);
         private readonly Panel warningPanel = new Panel();
-        private readonly Label warningText = Ui.Label("", 8.5F, Ui.Warning);
+        private readonly Label warningText = Ui.Label("", 9F, Ui.Warning);
         private readonly List<Button> presetButtons = new List<Button>();
         private TableLayoutPanel rightLayout;
         private RowStyle warningRowStyle;
         private IntPtr selectedHandle;
         private bool updatingInputs;
         private readonly Font itemFont = Ui.Font(9.5F);
-        private readonly Font iconFont = Ui.Font(7.5F, FontStyle.Bold);
+        private readonly Font titleFont = Ui.Font(9.8F, FontStyle.Bold);
+        private readonly Font iconFont = Ui.Font(9F, FontStyle.Bold);
+        private readonly Font subtitleFont = Ui.Font(8.5F);
 
         internal MainForm()
         {
-            Text = "窗口分辨率";
-            ClientSize = new Size(840, 640);
-            MinimumSize = new Size(760, 560);
+            Text = "窗口分辨率助手";
+            ClientSize = new Size(1000, 720);
+            MinimumSize = new Size(920, 680);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Ui.Canvas;
-            Font = Ui.Font(9F);
+            Font = Ui.Font(9.5F);
             AutoScaleMode = AutoScaleMode.Dpi;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
@@ -302,9 +332,9 @@ namespace WindowResizer
             root.Dock = DockStyle.Fill;
             root.ColumnCount = 1;
             root.RowCount = 3;
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 96));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 122));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 74));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 84));
             Controls.Add(root);
 
             root.Controls.Add(BuildHeader(), 0, 0);
@@ -332,7 +362,7 @@ namespace WindowResizer
             input.Text = "1280";
             input.BorderStyle = BorderStyle.FixedSingle;
             input.TextAlign = HorizontalAlignment.Center;
-            input.Font = Ui.Font(10F, FontStyle.Bold);
+            input.Font = Ui.Font(11F, FontStyle.Bold);
             input.ForeColor = Ui.Text;
             input.BackColor = Color.White;
             input.Margin = new Padding(0);
@@ -343,12 +373,15 @@ namespace WindowResizer
         {
             Panel header = new Panel();
             header.Dock = DockStyle.Fill;
-            header.Padding = new Padding(26, 18, 26, 10);
-            header.BackColor = Ui.Canvas;
+            header.BackColor = Ui.Card;
+            header.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (Pen pen = new Pen(Ui.Line)) e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1);
+            };
 
             PictureBox icon = new PictureBox();
-            icon.Location = new Point(26, 28);
-            icon.Size = new Size(38, 38);
+            icon.Location = new Point(42, 32);
+            icon.Size = new Size(50, 50);
             icon.SizeMode = PictureBoxSizeMode.Zoom;
             try
             {
@@ -358,23 +391,31 @@ namespace WindowResizer
             catch { }
             header.Controls.Add(icon);
 
-            Label title = Ui.Label("窗口分辨率", 16F, Ui.Text, FontStyle.Bold);
-            title.Location = new Point(78, 21);
+            Label title = Ui.Label("窗口分辨率助手", 18F, Ui.Text, FontStyle.Bold);
+            title.Location = new Point(108, 25);
             header.Controls.Add(title);
-            Label subtitle = Ui.Label("先选择窗口，再设置目标尺寸。需要时，勾选居中。", 9F, Ui.Muted);
-            subtitle.Location = new Point(80, 51);
+            Label subtitle = Ui.Label("快速调整目标窗口尺寸与显示位置", 10F, Ui.Muted);
+            subtitle.Location = new Point(110, 61);
             header.Controls.Add(subtitle);
+
+            Label version = Ui.Label("v0.1.0", 9F, Ui.Muted);
+            version.AutoSize = false;
+            version.Size = new Size(82, 30);
+            version.TextAlign = ContentAlignment.MiddleCenter;
+            version.BackColor = Ui.Soft;
+            header.Controls.Add(version);
+            header.Resize += delegate { version.Location = new Point(Math.Max(110, header.ClientSize.Width - 124), 35); };
             return header;
         }
         private Control BuildBody()
         {
             TableLayoutPanel body = new TableLayoutPanel();
             body.Dock = DockStyle.Fill;
-            body.Padding = new Padding(22, 0, 22, 0);
+            body.Padding = new Padding(30, 0, 30, 0);
             body.ColumnCount = 2;
             body.RowCount = 1;
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
             body.Controls.Add(BuildWindowCard(), 0, 0);
             body.Controls.Add(BuildSettingsCard(), 1, 0);
             return body;
@@ -384,14 +425,14 @@ namespace WindowResizer
         {
             CardPanel card = new CardPanel();
             card.Dock = DockStyle.Fill;
-            card.Margin = new Padding(0, 0, 8, 0);
+            card.Margin = new Padding(0, 0, 9, 0);
 
             TableLayoutPanel shell = new TableLayoutPanel();
             shell.Dock = DockStyle.Fill;
             shell.ColumnCount = 1;
             shell.RowCount = 3;
             shell.Padding = new Padding(1, 0, 1, 1);
-            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 49));
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
             shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
 
@@ -407,17 +448,19 @@ namespace WindowResizer
             header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             header.Controls.Add(StepBadge("1"), 0, 0);
-            Label title = Ui.Label("选择窗口", 9.5F, Ui.Text, FontStyle.Bold);
+            Label title = Ui.Label("选择目标窗口", 10.8F, Ui.Text, FontStyle.Bold);
             title.Anchor = AnchorStyles.Left;
             header.Controls.Add(title, 1, 0);
             countLabel.Anchor = AnchorStyles.Right;
             countLabel.Margin = new Padding(6, 0, 6, 0);
+            countLabel.BackColor = Ui.Soft;
+            countLabel.Padding = new Padding(8, 3, 8, 3);
             header.Controls.Add(countLabel, 3, 0);
-            Button refresh = LinkButton("刷新");
+            Button refresh = LinkButton("↻ 刷新列表");
             refresh.Click += delegate { RefreshWindows(true); };
             header.Controls.Add(refresh, 4, 0);
 
-            Label note = Ui.Label("只显示当前可见且有标题的普通窗口", 8F, Ui.Subtle);
+            Label note = Ui.Label("ⓘ  仅显示当前可见且有标题的普通窗口", 8.8F, Ui.Subtle);
             note.Dock = DockStyle.Fill;
             note.Padding = new Padding(13, 4, 8, 0);
 
@@ -427,7 +470,7 @@ namespace WindowResizer
             windowList.ForeColor = Ui.Text;
             windowList.Font = itemFont;
             windowList.DrawMode = DrawMode.OwnerDrawFixed;
-            windowList.ItemHeight = 44;
+            windowList.ItemHeight = 78;
             windowList.IntegralHeight = false;
             windowList.Margin = new Padding(0);
             windowList.Padding = new Padding(7, 2, 7, 2);
@@ -443,14 +486,14 @@ namespace WindowResizer
         {
             CardPanel card = new CardPanel();
             card.Dock = DockStyle.Fill;
-            card.Margin = new Padding(8, 0, 0, 0);
+            card.Margin = new Padding(9, 0, 0, 0);
 
             TableLayoutPanel shell = new TableLayoutPanel();
             shell.Dock = DockStyle.Fill;
             shell.ColumnCount = 1;
             shell.RowCount = 2;
             shell.Padding = new Padding(1, 0, 1, 1);
-            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 49));
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
             shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             TableLayoutPanel header = new TableLayoutPanel();
@@ -464,10 +507,12 @@ namespace WindowResizer
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             header.Controls.Add(StepBadge("2"), 0, 0);
-            Label title = Ui.Label("设置目标尺寸", 9.5F, Ui.Text, FontStyle.Bold);
+            Label title = Ui.Label("设置目标尺寸", 10.8F, Ui.Text, FontStyle.Bold);
             title.Anchor = AnchorStyles.Left;
             header.Controls.Add(title, 1, 0);
             currentSizeLabel.Anchor = AnchorStyles.Right;
+            currentSizeLabel.BackColor = Ui.Soft;
+            currentSizeLabel.Padding = new Padding(8, 3, 8, 3);
             header.Controls.Add(currentSizeLabel, 3, 0);
 
             rightLayout = new TableLayoutPanel();
@@ -478,7 +523,7 @@ namespace WindowResizer
             rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 86));
             warningRowStyle = new RowStyle(SizeType.Absolute, 0);
             rightLayout.RowStyles.Add(warningRowStyle);
-            rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 101));
+            rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 136));
             rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 13));
             rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 66));
             rightLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -513,11 +558,11 @@ namespace WindowResizer
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 24));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            row.Controls.Add(MakeField("宽度", widthInput), 0, 0);
+            row.Controls.Add(MakeField("宽度 (px)", widthInput), 0, 0);
             Label times = Ui.Label("×", 11F, Ui.Muted);
             times.Anchor = AnchorStyles.None;
             row.Controls.Add(times, 1, 0);
-            row.Controls.Add(MakeField("高度", heightInput), 2, 0);
+            row.Controls.Add(MakeField("高度 (px)", heightInput), 2, 0);
             layout.Controls.Add(row, 0, 1);
             return layout;
         }
@@ -528,9 +573,9 @@ namespace WindowResizer
             field.Dock = DockStyle.Fill;
             field.RowCount = 2;
             field.ColumnCount = 1;
-            field.RowStyles.Add(new RowStyle(SizeType.Absolute, 14));
-            field.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
-            Label label = Ui.Label(caption, 8F, Ui.Muted);
+            field.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+            field.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            Label label = Ui.Label(caption, 8.8F, Ui.Muted);
             label.AutoSize = false;
             label.Dock = DockStyle.Fill;
             label.TextAlign = ContentAlignment.MiddleLeft;
@@ -562,15 +607,18 @@ namespace WindowResizer
         {
             TableLayoutPanel layout = new TableLayoutPanel();
             layout.Dock = DockStyle.Fill;
-            layout.RowCount = 2;
+            layout.RowCount = 3;
             layout.ColumnCount = 1;
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-            layout.Controls.Add(BuildPresetRow("4:3", Presets43), 0, 0);
-            layout.Controls.Add(BuildPresetRow("16:9", Presets169), 0, 1);
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 59));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 59));
+            Label title = Ui.Label("快捷预设", 9.8F, Ui.Text, FontStyle.Bold);
+            title.Anchor = AnchorStyles.Left;
+            layout.Controls.Add(title, 0, 0);
+            layout.Controls.Add(BuildPresetRow("16:9 比例", Presets169), 0, 1);
+            layout.Controls.Add(BuildPresetRow("4:3 比例", Presets43), 0, 2);
             return layout;
         }
-
         private Control BuildPresetRow(string caption, Size[] sizes)
         {
             TableLayoutPanel row = new TableLayoutPanel();
@@ -578,18 +626,18 @@ namespace WindowResizer
             row.ColumnCount = 2;
             row.RowCount = 1;
             row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 36));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 70));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            Label label = Ui.Label(caption, 8F, Ui.Muted);
+            Label label = Ui.Label(caption, 8.8F, Ui.Muted);
             label.Anchor = AnchorStyles.Left;
             row.Controls.Add(label, 0, 0);
 
             FlowLayoutPanel flow = new FlowLayoutPanel();
             flow.Dock = DockStyle.Fill;
-            flow.WrapContents = true;
+            flow.WrapContents = false;
             flow.AutoScroll = false;
             flow.Margin = new Padding(0);
-            flow.Padding = new Padding(0, 3, 0, 0);
+            flow.Padding = new Padding(0, 2, 0, 0);
             foreach (Size size in sizes)
             {
                 Button chip = MakeChip(size);
@@ -607,17 +655,18 @@ namespace WindowResizer
             chip.Tag = size;
             chip.AutoSize = true;
             chip.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            chip.Height = 27;
-            chip.MinimumSize = new Size(82, 27);
-            chip.Margin = new Padding(0, 0, 6, 4);
-            chip.Padding = new Padding(7, 0, 7, 0);
+            chip.Height = 30;
+            chip.MinimumSize = new Size(86, 30);
+            chip.Margin = new Padding(0, 0, 5, 2);
+            chip.Padding = new Padding(6, 0, 6, 0);
             chip.FlatStyle = FlatStyle.Flat;
             chip.FlatAppearance.BorderSize = 1;
             chip.FlatAppearance.BorderColor = Ui.Line;
             chip.BackColor = Ui.Soft;
             chip.ForeColor = Ui.Muted;
-            chip.Font = Ui.Font(7.8F);
+            chip.Font = Ui.Font(8.8F);
             chip.Cursor = Cursors.Hand;
+            chip.Resize += delegate { chip.Region = new Region(Ui.RoundRect(chip.ClientRectangle, 16)); };
             chip.Click += delegate
             {
                 updatingInputs = true;
@@ -648,7 +697,7 @@ namespace WindowResizer
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             centerCheck.Text = "应用后居中到当前屏幕";
-            centerCheck.Font = Ui.Font(9.3F, FontStyle.Bold);
+            centerCheck.Font = Ui.Font(9.8F, FontStyle.Bold);
             centerCheck.ForeColor = Ui.Text;
             centerCheck.FlatStyle = FlatStyle.Flat;
             centerCheck.AutoSize = true;
@@ -676,7 +725,7 @@ namespace WindowResizer
             layout.RowCount = 1;
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 320));
             footer.Controls.Add(layout);
 
             FlowLayoutPanel status = new FlowLayoutPanel();
@@ -695,19 +744,25 @@ namespace WindowResizer
             status.Controls.Add(statusText);
             layout.Controls.Add(status, 0, 0);
 
-            FlowLayoutPanel actions = new FlowLayoutPanel();
+            TableLayoutPanel actions = new TableLayoutPanel();
             actions.Dock = DockStyle.Fill;
-            actions.FlowDirection = FlowDirection.RightToLeft;
-            actions.WrapContents = false;
+            actions.ColumnCount = 2;
+            actions.RowCount = 1;
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
+            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
             actions.Margin = new Padding(0);
-            actions.Padding = new Padding(0, 18, 0, 0);
-            applyButton.Text = "应用分辨率";
+            actions.Padding = new Padding(0, 21, 0, 0);
+            applyButton.Text = "✓ 应用分辨率";
             StyleButton(applyButton, true);
             centerButton.Text = "仅居中";
             StyleButton(centerButton, false);
-            actions.Controls.Add(applyButton);
-            actions.Controls.Add(centerButton);
-            layout.Controls.Add(actions, 1, 0);
+            centerButton.Dock = DockStyle.Fill;
+            applyButton.Dock = DockStyle.Fill;
+            centerButton.Margin = new Padding(0, 0, 8, 0);
+            applyButton.Margin = new Padding(0);
+            actions.Controls.Add(centerButton, 0, 0);
+            actions.Controls.Add(applyButton, 1, 0);            layout.Controls.Add(actions, 1, 0);
             return footer;
         }
 
@@ -715,28 +770,29 @@ namespace WindowResizer
         {
             Button button = new Button();
             button.Text = text;
-            button.AutoSize = true;
-            button.Height = 28;
+            button.AutoSize = false;
+            button.Size = new Size(100, 31);
             button.FlatStyle = FlatStyle.Flat;
-            button.FlatAppearance.BorderSize = 0;
-            button.BackColor = Color.Transparent;
-            button.ForeColor = Ui.Accent;
-            button.Font = Ui.Font(8.5F, FontStyle.Bold);
+            button.FlatAppearance.BorderSize = 1;
+            button.FlatAppearance.BorderColor = Ui.LineStrong;
+            button.BackColor = Color.White;
+            button.ForeColor = Ui.Text;
+            button.Font = Ui.Font(8.8F);
             button.Cursor = Cursors.Hand;
             button.Margin = new Padding(4, 0, 0, 0);
+            button.Resize += delegate { button.Region = new Region(Ui.RoundRect(button.ClientRectangle, 8)); };
             return button;
         }
 
         private static void StyleButton(Button button, bool primary)
         {
-            button.AutoSize = true;
-            button.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            button.MinimumSize = new Size(primary ? 140 : 82, 36);
-            button.Height = 36;
+            button.AutoSize = false;
+            button.Width = primary ? 178 : 92;
+            button.Height = 42;
             button.Padding = new Padding(13, 0, 13, 0);
             button.FlatStyle = FlatStyle.Flat;
             button.FlatAppearance.BorderSize = 1;
-            button.Font = Ui.Font(8.7F, FontStyle.Bold);
+            button.Font = Ui.Font(9.5F, FontStyle.Bold);
             button.Cursor = Cursors.Hand;
             button.Margin = new Padding(8, 0, 0, 0);
             if (primary)
@@ -754,21 +810,22 @@ namespace WindowResizer
                 button.FlatAppearance.BorderColor = Ui.LineStrong;
                 button.FlatAppearance.MouseOverBackColor = Ui.Soft;
             }
+            button.Resize += delegate { button.Region = new Region(Ui.RoundRect(button.ClientRectangle, 9)); };
         }
 
         private static Control StepBadge(string text)
         {
             Panel badge = new Panel();
-            badge.Size = new Size(23, 23);
+            badge.Size = new Size(26, 26);
             badge.BackColor = Color.Transparent;
             badge.Anchor = AnchorStyles.Left;
             badge.Paint += delegate(object sender, PaintEventArgs e)
             {
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (SolidBrush brush = new SolidBrush(Color.FromArgb(238, 242, 250)))
-                    e.Graphics.FillEllipse(brush, 0, 0, 22, 22);
-                TextRenderer.DrawText(e.Graphics, text, Ui.Font(7.5F, FontStyle.Bold),
-                    new Rectangle(0, 0, 23, 23), Ui.Muted,
+                using (SolidBrush brush = new SolidBrush(Ui.Accent))
+                    e.Graphics.FillEllipse(brush, 0, 0, 25, 25);
+                TextRenderer.DrawText(e.Graphics, text, Ui.Font(8.5F, FontStyle.Bold),
+                    new Rectangle(0, 0, 26, 26), Color.White,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             };
             return badge;
@@ -781,30 +838,51 @@ namespace WindowResizer
             if (item == null) return;
             bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Color background = selected ? Ui.AccentSoft : Ui.Card;
-            using (SolidBrush brush = new SolidBrush(background))
-                e.Graphics.FillRectangle(brush, e.Bounds);
+            Rectangle row = e.Bounds;
+            row.Inflate(-3, -2);
+            using (GraphicsPath rowPath = Ui.RoundRect(row, 10))
+            using (SolidBrush rowBrush = new SolidBrush(selected ? Ui.AccentSoft : Ui.Card))
+            using (Pen rowPen = new Pen(selected ? Ui.AccentLine : Ui.Line))
+            {
+                e.Graphics.FillPath(rowBrush, rowPath);
+                e.Graphics.DrawPath(rowPen, rowPath);
+            }
             if (selected)
             {
                 using (SolidBrush accent = new SolidBrush(Ui.Accent))
-                    e.Graphics.FillRectangle(accent, e.Bounds.Left + 1, e.Bounds.Top + 10, 3, e.Bounds.Height - 20);
-                using (Pen pen = new Pen(Ui.AccentLine))
-                    e.Graphics.DrawRectangle(pen, e.Bounds.Left + 1, e.Bounds.Top + 1,
-                        e.Bounds.Width - 3, e.Bounds.Height - 3);
+                    e.Graphics.FillRectangle(accent, row.Left, row.Top + 13, 4, row.Height - 26);
             }
-            Rectangle iconRect = new Rectangle(e.Bounds.Left + 13, e.Bounds.Top + 10, 24, 24);
-            using (GraphicsPath path = Ui.RoundRect(iconRect, 7))
-            using (SolidBrush fill = new SolidBrush(selected ? Color.FromArgb(223, 231, 255) : Color.FromArgb(240, 243, 249)))
+
+            Rectangle iconRect = new Rectangle(row.Left + 14, row.Top + 20, 34, 34);
+            using (GraphicsPath path = Ui.RoundRect(iconRect, 9))
+            using (SolidBrush fill = new SolidBrush(selected ? Color.FromArgb(217, 227, 255) : Color.FromArgb(242, 245, 250)))
                 e.Graphics.FillPath(fill, path);
             string letter = item.Title.Substring(0, 1).ToUpperInvariant();
             TextRenderer.DrawText(e.Graphics, letter, iconFont, iconRect,
                 selected ? Ui.Accent : Ui.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            Rectangle textRect = new Rectangle(iconRect.Right + 9, e.Bounds.Top,
-                e.Bounds.Width - 65, e.Bounds.Height);
-            TextRenderer.DrawText(e.Graphics, item.Title, itemFont, textRect,
-                selected ? Color.FromArgb(30, 63, 157) : Color.FromArgb(51, 64, 86),
+
+            int textLeft = iconRect.Right + 12;
+            int textWidth = row.Right - textLeft - 42;
+            TextRenderer.DrawText(e.Graphics, item.Title, titleFont,
+                new Rectangle(textLeft, row.Top + 12, textWidth, 24),
+                selected ? Color.FromArgb(30, 63, 157) : Ui.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            string subtitle = string.IsNullOrEmpty(item.ProcessName)
+                ? "当前尺寸 " + item.SizeText
+                : item.ProcessName + " · 当前尺寸 " + item.SizeText;
+            TextRenderer.DrawText(e.Graphics, subtitle, subtitleFont,
+                new Rectangle(textLeft, row.Top + 38, textWidth, 22), Ui.Muted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+            if (selected)
+            {
+                Rectangle check = new Rectangle(row.Right - 31, row.Top + 27, 20, 20);
+                using (SolidBrush brush = new SolidBrush(Ui.Accent))
+                    e.Graphics.FillEllipse(brush, check);
+                TextRenderer.DrawText(e.Graphics, "✓", Ui.Font(9F, FontStyle.Bold), check,
+                    Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
         }
         private void RefreshWindows(bool announce)
         {
@@ -874,7 +952,7 @@ namespace WindowResizer
             {
                 warningPanel.Visible = false;
                 if (warningRowStyle != null) warningRowStyle.Height = 0;
-                applyButton.Text = "应用分辨率";
+                applyButton.Text = "✓ 应用分辨率";
                 centerHelp.Text = "选择窗口后，可选择是否居中。";
             }
         }
@@ -895,7 +973,7 @@ namespace WindowResizer
                 warningPanel.Visible = false;
                 if (warningRowStyle != null) warningRowStyle.Height = 0;
                 applyButton.Enabled = false;
-                applyButton.Text = "应用分辨率";
+                applyButton.Text = "✓ 应用分辨率";
                 return;
             }
             Rectangle area = Native.WorkArea(selectedHandle);
@@ -909,9 +987,10 @@ namespace WindowResizer
                 ? "调整尺寸后，将窗口放到当前屏幕中央。"
                 : "保持窗口当前位置；需要居中时再勾选。";
             applyButton.Enabled = true;
+            SetStatus("已选择窗口：" + item.Title + "（将调整为 " + width + " × " + height + "）", false);
             applyButton.Text = centerCheck.Checked
-                ? "应用 " + width + " × " + height + " 并居中"
-                : "应用 " + width + " × " + height;
+                ? "✓ 应用 " + width + " × " + height + " 并居中"
+                : "✓ 应用 " + width + " × " + height;
             foreach (Button chip in presetButtons)
             {
                 Size preset = (Size)chip.Tag;
