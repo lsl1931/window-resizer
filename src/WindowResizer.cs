@@ -29,6 +29,18 @@ namespace WindowResizer
             return new Rectangle(Math.Max(area.Left, x), Math.Max(area.Top, y),
                 window.Width, window.Height);
         }
+
+        public static Rectangle TargetRect(Rectangle area, Rectangle window,
+            int width, int height, bool center)
+        {
+            Rectangle sized = new Rectangle(window.Left, window.Top, width, height);
+            return center ? CenterIn(area, sized) : sized;
+        }
+
+        public static bool ExceedsWorkArea(Rectangle area, int width, int height)
+        {
+            return width > area.Width || height > area.Height;
+        }
     }
 
     internal sealed class WindowItem
