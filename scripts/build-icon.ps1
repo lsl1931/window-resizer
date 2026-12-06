@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Source = (Join-Path (Split-Path $PSScriptRoot -Parent) 'assets\logo.png'),
     [string]$Output = (Join-Path (Split-Path $PSScriptRoot -Parent) 'assets\icon.ico')
 )
