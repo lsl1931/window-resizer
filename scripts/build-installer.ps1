@@ -16,6 +16,6 @@ $iscc = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object
 if (-not $iscc) { throw 'ISCC.exe not found' }
 & $iscc (Join-Path $root 'installer\WindowResizer.iss')
 if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
-$setup = Join-Path $root 'dist\installer\WindowResizer-Setup-0.1.1.exe'
+$setup = Join-Path $root 'dist\installer\WindowResizer-Setup-0.2.0.exe'
 if (-not (Test-Path -LiteralPath $setup)) { throw 'Installer output missing' }
 Get-Item -LiteralPath $setup | Select-Object FullName,Length,LastWriteTime | Format-List

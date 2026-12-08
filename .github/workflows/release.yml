@@ -1,4 +1,4 @@
-name: Release installer
+﻿name: Release installer
 
 on:
   push:
@@ -32,7 +32,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "${{ github.ref_name }}"
-          $asset = "dist\installer\WindowResizer-Setup-0.1.1.exe"
+          $asset = "dist\installer\WindowResizer-Setup-0.2.0.exe"
           if (-not (Test-Path -LiteralPath $asset)) { throw "Missing installer: $asset" }
           $oldPreference = $ErrorActionPreference
           $ErrorActionPreference = 'SilentlyContinue'
