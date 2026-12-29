@@ -16,8 +16,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("窗口分辨率与居中工具")]
 [assembly: AssemblyCompany("lsl1931")]
 [assembly: AssemblyProduct("窗口分辨率助手")]
-[assembly: AssemblyVersion("0.2.2.0")]
-[assembly: AssemblyFileVersion("0.2.2.0")]
+[assembly: AssemblyVersion("0.2.3.0")]
+[assembly: AssemblyFileVersion("0.2.3.0")]
 
 namespace WindowResizer
 {
@@ -59,7 +59,7 @@ namespace WindowResizer
 
     public static class UpdateCheck
     {
-        public const string CurrentVersion = "0.2.2";
+        public const string CurrentVersion = "0.2.3";
         public const string LatestReleaseUrl =
             "https://api.github.com/repos/lsl1931/window-resizer/releases/latest";
         public const string ExpectedAssetPrefix = "WindowResizer-Setup-";
@@ -2396,6 +2396,295 @@ namespace WindowResizer
         }
     }
 
+    // 双缓冲自绘窗口列表：替代原生 ListBox，避免悬停/选中过渡动画逐帧重绘时整片闪烁。
+    // 支持鼠标/键盘选择、双击、滚轮与滚动条，并只重画发生变化的行。
+    internal sealed class BufferedListView : Control
+    {
+        private readonly List<WindowItem> items = new List<WindowItem>();
+        private readonly VScrollBar scrollBar = new VScrollBar();
+        private int selectedIndex = -1;
+        private int itemHeight = 60;
+        private int updateDepth;
+        private bool syncingScroll;
+
+        public event DrawItemEventHandler DrawItem;
+        public event EventHandler SelectedIndexChanged;
+
+        public BufferedListView()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                ControlStyles.Selectable | ControlStyles.StandardClick |
+                ControlStyles.StandardDoubleClick, true);
+            DoubleBuffered = true;
+            BackColor = Palette.Card;
+            ForeColor = Palette.Text;
+            Cursor = Cursors.Hand;
+            TabStop = true;
+            AccessibleRole = AccessibleRole.List;
+            AccessibleName = "可调整窗口列表";
+
+            scrollBar.Dock = DockStyle.Right;
+            scrollBar.Width = SystemInformation.VerticalScrollBarWidth;
+            scrollBar.Visible = false;
+            scrollBar.TabStop = false;
+            scrollBar.SmallChange = itemHeight;
+            scrollBar.ValueChanged += delegate { if (!syncingScroll) Invalidate(); };
+            Controls.Add(scrollBar);
+        }
+
+        public List<WindowItem> Items { get { return items; } }
+
+        public int ItemHeight
+        {
+            get { return itemHeight; }
+            set
+            {
+                if (value < 1 || itemHeight == value) return;
+                itemHeight = value;
+                scrollBar.SmallChange = value;
+                UpdateScrollBar();
+                Invalidate();
+            }
+        }
+
+        public int SelectedIndex
+        {
+            get { return selectedIndex; }
+            set
+            {
+                if (value < 0 || value >= items.Count) value = -1;
+                if (selectedIndex == value) return;
+                int old = selectedIndex;
+                selectedIndex = value;
+                if (value >= 0) EnsureVisible(value);
+                InvalidateRow(old);
+                InvalidateRow(value);
+                EventHandler handler = SelectedIndexChanged;
+                if (handler != null) handler(this, EventArgs.Empty);
+            }
+        }
+
+        public WindowItem SelectedItem
+        {
+            get { return selectedIndex >= 0 && selectedIndex < items.Count ? items[selectedIndex] : null; }
+        }
+
+        public bool IsDoubleBufferedForTest { get { return DoubleBuffered; } }
+        public bool UsesOptimizedDoubleBufferForTest { get { return GetStyle(ControlStyles.OptimizedDoubleBuffer); } }
+
+        public void ClearSelected() { SelectedIndex = -1; }
+        public void BeginUpdate() { updateDepth++; }
+
+        public void EndUpdate()
+        {
+            if (updateDepth <= 0) return;
+            updateDepth--;
+            if (updateDepth == 0) { UpdateScrollBar(); Invalidate(); }
+        }
+
+        public void ClearItems()
+        {
+            items.Clear();
+            SelectedIndex = -1;
+            if (updateDepth == 0) { UpdateScrollBar(); Invalidate(); }
+        }
+
+        public void AddItem(WindowItem item)
+        {
+            if (item == null) return;
+            items.Add(item);
+            if (updateDepth == 0) { UpdateScrollBar(); Invalidate(); }
+        }
+
+        public void ReplaceItem(int index, WindowItem item)
+        {
+            if (item == null || index < 0 || index >= items.Count) return;
+            items[index] = item;
+            if (updateDepth == 0) InvalidateRow(index);
+        }
+
+        private int ScrollOffset { get { return scrollBar.Visible ? scrollBar.Value : 0; } }
+
+        private int RowAreaWidth { get { return Math.Max(1, ClientSize.Width - (scrollBar.Visible ? scrollBar.Width : 0)); } }
+
+        public void InvalidateRow(int index)
+        {
+            if (index < 0 || index >= items.Count || !IsHandleCreated) return;
+            int y = index * itemHeight - ScrollOffset;
+            Rectangle rect = new Rectangle(0, y, RowAreaWidth, itemHeight);
+            Rectangle client = ClientRectangle;
+            rect.Intersect(client);
+            if (!rect.IsEmpty) Invalidate(rect);
+        }
+
+        public int IndexFromPoint(Point point)
+        {
+            if (point.X < 0 || point.Y < 0 || point.X >= RowAreaWidth || point.Y >= ClientSize.Height) return -1;
+            int index = (point.Y + ScrollOffset) / itemHeight;
+            return index >= 0 && index < items.Count ? index : -1;
+        }
+
+        public Rectangle GetItemRectangle(int index)
+        {
+            if (index < 0 || index >= items.Count) return Rectangle.Empty;
+            return new Rectangle(0, index * itemHeight - ScrollOffset, RowAreaWidth, itemHeight);
+        }
+
+        private void UpdateScrollBar()
+        {
+            int contentHeight = items.Count * itemHeight;
+            int viewHeight = Math.Max(1, ClientSize.Height);
+            bool needed = contentHeight > viewHeight;
+            syncingScroll = true;
+            try
+            {
+                if (scrollBar.Visible != needed) scrollBar.Visible = needed;
+                scrollBar.Minimum = 0;
+                scrollBar.SmallChange = Math.Max(1, itemHeight);
+                scrollBar.LargeChange = viewHeight;
+                scrollBar.Maximum = needed ? Math.Max(0, contentHeight - 1) : 0;
+                int maxValue = Math.Max(0, contentHeight - viewHeight);
+                if (scrollBar.Value > maxValue) scrollBar.Value = maxValue;
+                if (!needed) scrollBar.Value = 0;
+            }
+            finally { syncingScroll = false; }
+        }
+
+        private void SetScrollValue(int value)
+        {
+            UpdateScrollBar();
+            if (!scrollBar.Visible) return;
+            int maxValue = Math.Max(0, items.Count * itemHeight - ClientSize.Height);
+            if (value < 0) value = 0;
+            if (value > maxValue) value = maxValue;
+            if (scrollBar.Value == value) return;
+            syncingScroll = true;
+            try { scrollBar.Value = value; }
+            finally { syncingScroll = false; }
+            Invalidate();
+        }
+
+        private void EnsureVisible(int index)
+        {
+            if (index < 0 || index >= items.Count) return;
+            if (items.Count * itemHeight <= ClientSize.Height) return;
+            int top = index * itemHeight;
+            int bottom = top + itemHeight;
+            int viewTop = ScrollOffset;
+            int viewHeight = Math.Max(1, ClientSize.Height);
+            if (top < viewTop) SetScrollValue(top);
+            else if (bottom > viewTop + viewHeight) SetScrollValue(bottom - viewHeight);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            UpdateScrollBar();
+            Invalidate();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                Focus();
+                int index = IndexFromPoint(e.Location);
+                if (index >= 0) SelectedIndex = index;
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (!scrollBar.Visible) return;
+            int lines = SystemInformation.MouseWheelScrollLines;
+            if (lines <= 0) lines = 3;
+            int delta = -Math.Sign(e.Delta) * itemHeight * lines;
+            SetScrollValue(ScrollOffset + delta);
+            HandledMouseEventArgs handled = e as HandledMouseEventArgs;
+            if (handled != null) handled.Handled = true;
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            if (keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Home ||
+                keyData == Keys.End || keyData == Keys.PageUp || keyData == Keys.PageDown ||
+                keyData == Keys.Enter)
+                return true;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Down) { MoveSelection(1); e.Handled = true; e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.Up) { MoveSelection(-1); e.Handled = true; e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.Home) SelectItemByKeyboard(0, e);
+            else if (e.KeyCode == Keys.End) SelectItemByKeyboard(items.Count - 1, e);
+            else if (e.KeyCode == Keys.PageDown) SelectItemByKeyboard(selectedIndex + Math.Max(1, ClientSize.Height / itemHeight), e);
+            else if (e.KeyCode == Keys.PageUp) SelectItemByKeyboard(selectedIndex - Math.Max(1, ClientSize.Height / itemHeight), e);
+            base.OnKeyDown(e);
+        }
+
+        private void SelectItemByKeyboard(int target, KeyEventArgs e)
+        {
+            if (items.Count == 0) return;
+            if (target < 0) target = 0;
+            if (target >= items.Count) target = items.Count - 1;
+            SelectedIndex = target;
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+        }
+
+        private void MoveSelection(int delta)
+        {
+            if (items.Count == 0) return;
+            int next = selectedIndex;
+            if (next < 0) next = delta >= 0 ? 0 : items.Count - 1;
+            else next += delta;
+            if (next < 0) next = 0;
+            if (next >= items.Count) next = items.Count - 1;
+            SelectedIndex = next;
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            InvalidateRow(selectedIndex);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            InvalidateRow(selectedIndex);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(BackColor);
+            DrawItemEventHandler handler = DrawItem;
+            if (handler == null || items.Count == 0) return;
+            int offset = ScrollOffset;
+            int first = Math.Max(0, offset / itemHeight);
+            int last = Math.Min(items.Count - 1, (offset + ClientSize.Height) / itemHeight);
+            int width = RowAreaWidth;
+            for (int i = first; i <= last; i++)
+            {
+                Rectangle bounds = new Rectangle(0, i * itemHeight - offset, width, itemHeight);
+                DrawItemState state = DrawItemState.None;
+                if (i == selectedIndex)
+                {
+                    state |= DrawItemState.Selected;
+                    if (Focused && ShowFocusCues) state |= DrawItemState.Focus;
+                }
+                DrawItemEventArgs args = new DrawItemEventArgs(e.Graphics, Font, bounds, i, state,
+                    Palette.Card, Palette.Text);
+                handler(this, args);
+            }
+        }
+    }
+
     internal sealed class MainForm : Form
     {
         private static readonly Size[] Presets43 =
@@ -2407,7 +2696,7 @@ namespace WindowResizer
             new Size(1920, 1080), new Size(1600, 900), new Size(1280, 720)
         };
 
-        private readonly ListBox windowList = new ListBox();
+        private readonly BufferedListView windowList = new BufferedListView();
         private readonly PillLabel countLabel = new PillLabel("0 个窗口", 9F, Palette.Secondary, Palette.Soft, Palette.Line);
         private readonly PillLabel currentSizeLabel = new PillLabel("未选择", 9F, Palette.Secondary, Palette.Soft, Palette.Line);
         private readonly TextBox widthInput = MakeSizeInput("1280");
@@ -2725,16 +3014,11 @@ namespace WindowResizer
             shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
 
             windowList.Dock = DockStyle.Fill;
-            windowList.BorderStyle = BorderStyle.None;
             windowList.BackColor = Palette.Card;
             windowList.ForeColor = Palette.Text;
             windowList.Font = bodyFont;
-            windowList.DrawMode = DrawMode.OwnerDrawFixed;
             windowList.ItemHeight = ScaleRowHeight();
-            windowList.IntegralHeight = false;
-            windowList.SelectionMode = SelectionMode.One;
             windowList.Margin = new Padding(0);
-            windowList.Padding = new Padding(8, 6, 8, 6);
             windowList.Cursor = Cursors.Hand;
             windowList.TabStop = true;
             windowList.DrawItem += DrawWindowItem;
@@ -3160,12 +3444,12 @@ namespace WindowResizer
                 return;
             }
             AnimationClock.Shared.Register(windowList, OnListAnimTick);
-            windowList.Invalidate();
         }
 
         private void OnListAnimTick(int deltaMs)
         {
             bool active = false;
+            List<int> changedRows = new List<int>();
             HashSet<int> keep = new HashSet<int>();
             foreach (KeyValuePair<int, RowTone> pair in rowTones)
                 keep.Add(pair.Key);
@@ -3176,14 +3460,19 @@ namespace WindowResizer
             {
                 if (index < -1 || index >= windowList.Items.Count) continue;
                 RowTone tone = GetRowTone(index);
+                float beforeHover = tone.Hover;
+                float beforeSelect = tone.Select;
                 float targetHover = index == hoverRowIndex ? 1F : 0F;
                 float targetSelect = index == windowList.SelectedIndex ? 1F : 0F;
                 tone.Hover = MotionMath.Advance(tone.Hover, targetHover, deltaMs, 130);
                 tone.Select = MotionMath.Advance(tone.Select, targetSelect, deltaMs, 150);
+                if (Math.Abs(tone.Hover - beforeHover) > 0.0001F || Math.Abs(tone.Select - beforeSelect) > 0.0001F)
+                    changedRows.Add(index);
                 if (MotionMath.IsRunning(tone.Hover, targetHover) || MotionMath.IsRunning(tone.Select, targetSelect))
                     active = true;
             }
-            windowList.Invalidate();
+            // 只刷发生变化的行，绝不再触发整列表重绘
+            foreach (int index in changedRows) windowList.InvalidateRow(index);
             if (!active)
                 AnimationClock.Shared.Unregister(windowList);
         }
@@ -3222,8 +3511,8 @@ namespace WindowResizer
             windowList.BeginUpdate();
             try
             {
-                windowList.Items.Clear();
-                foreach (WindowItem item in items) windowList.Items.Add(item);
+                windowList.ClearItems();
+                foreach (WindowItem item in items) windowList.AddItem(item);
             }
             finally { windowList.EndUpdate(); }
             rowTones.Clear();
@@ -3437,11 +3726,9 @@ namespace WindowResizer
                     WindowItem fresh = new WindowItem(old.Handle, old.Title, old.ProcessName, after.Width, after.Height, old.ExecutablePath);
                     int selected = windowList.SelectedIndex;
                     replacingSnapshot = true;
-                    windowList.BeginUpdate();
-                    windowList.Items[i] = fresh;
-                    windowList.EndUpdate();
+                    windowList.ReplaceItem(i, fresh);
                     if (selected >= 0 && selected < windowList.Items.Count) windowList.SelectedIndex = selected;
-                    windowList.Invalidate();
+                    windowList.InvalidateRow(i);
                     replacingSnapshot = false;
                     break;
                 }

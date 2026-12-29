@@ -44,6 +44,9 @@ namespace WindowResizerTests
             Run("静默安装参数包含无交互与指定目录", SilentInstallArgsAreCorrect);
             Run("安装引导脚本只重启成功结果且失败回退旧程序", ApplyScriptHasSafeFallback);
             Run("真实含嵌套 uploader 对象的 GitHub JSON 能正确解析安装包", RealGitHubJsonWithNestedUploaderParses);
+            Run("窗口列表控件开启双缓冲避免悬停重绘闪烁", BufferedListViewIsDoubleBuffered);
+            Run("窗口列表命中测试按行高和可见范围返回行号", BufferedListViewHitTestingUsesRowHeight);
+            Run("窗口列表选择变化事件、清空与越界归一行为正确", BufferedListViewSelectionEventsAndBounds);
             Console.WriteLine(failures == 0 ? "PASS" : "FAIL " + failures);
             return failures == 0 ? 0 : 1;
         }
@@ -402,6 +405,61 @@ namespace WindowResizerTests
             AssertTrue(script.Contains("ExitCode") || script.Contains("$rc"));
             AssertTrue(script.Contains("WindowResizer.exe"));
             AssertTrue(script.Contains("VERYSILENT"));
+        }
+
+        private static void BufferedListViewIsDoubleBuffered()
+        {
+            using (BufferedListView view = new BufferedListView())
+            {
+                AssertTrue(view.IsDoubleBufferedForTest);
+                AssertTrue(view.UsesOptimizedDoubleBufferForTest);
+            }
+        }
+
+        private static void BufferedListViewHitTestingUsesRowHeight()
+        {
+            using (BufferedListView view = new BufferedListView())
+            {
+                view.Size = new Size(320, 200);
+                view.ItemHeight = 60;
+                for (int i = 0; i < 5; i++)
+                    view.AddItem(new WindowItem(new IntPtr(i + 1), "W" + i, "p.exe", 800, 600, ""));
+                Equal(0, view.IndexFromPoint(new Point(10, 0)));
+                Equal(1, view.IndexFromPoint(new Point(10, 61)));
+                Equal(3, view.IndexFromPoint(new Point(10, 199)));
+                Equal(-1, view.IndexFromPoint(new Point(10, 200)));
+                Equal(-1, view.IndexFromPoint(new Point(-1, 10)));
+            }
+        }
+
+        private static void BufferedListViewSelectionEventsAndBounds()
+        {
+            using (BufferedListView view = new BufferedListView())
+            {
+                view.Size = new Size(320, 200);
+                view.ItemHeight = 60;
+                view.AddItem(new WindowItem(new IntPtr(1), "Alpha", "a.exe", 800, 600, ""));
+                view.AddItem(new WindowItem(new IntPtr(2), "Beta", "b.exe", 800, 600, ""));
+                view.AddItem(new WindowItem(new IntPtr(3), "Gamma", "c.exe", 800, 600, ""));
+                int changes = 0;
+                view.SelectedIndexChanged += delegate { changes++; };
+                Equal(-1, view.SelectedIndex);
+                view.SelectedIndex = 1;
+                Equal(1, view.SelectedIndex);
+                EqualString("Beta", view.SelectedItem.Title);
+                Equal(1, changes);
+                view.SelectedIndex = 1;
+                Equal(1, changes);
+                view.SelectedIndex = 99;
+                Equal(-1, view.SelectedIndex);
+                Equal(2, changes);
+                view.SelectedIndex = 2;
+                Equal(2, view.SelectedIndex);
+                view.ClearItems();
+                Equal(-1, view.SelectedIndex);
+                Equal(0, view.Items.Count);
+                Equal(4, changes);
+            }
         }
 
         private static void AssertNear(float expected, float actual, float tolerance)
