@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Windows.Forms;
 using WindowResizer;
 
 namespace WindowResizerTests
@@ -47,6 +48,7 @@ namespace WindowResizerTests
             Run("窗口列表控件开启双缓冲避免悬停重绘闪烁", BufferedListViewIsDoubleBuffered);
             Run("窗口列表命中测试按行高和可见范围返回行号", BufferedListViewHitTestingUsesRowHeight);
             Run("窗口列表选择变化事件、清空与越界归一行为正确", BufferedListViewSelectionEventsAndBounds);
+            Run("读取已最大化窗口的尺寸不会把它还原变小", ReadingMaximizedWindowBoundsDoesNotRestoreIt);
             Console.WriteLine(failures == 0 ? "PASS" : "FAIL " + failures);
             return failures == 0 ? 0 : 1;
         }
@@ -459,6 +461,30 @@ namespace WindowResizerTests
                 Equal(-1, view.SelectedIndex);
                 Equal(0, view.Items.Count);
                 Equal(4, changes);
+            }
+        }
+
+        private static void ReadingMaximizedWindowBoundsDoesNotRestoreIt()
+        {
+            using (Form window = new Form())
+            {
+                window.StartPosition = FormStartPosition.Manual;
+                window.Location = new Point(60, 60);
+                window.Size = new Size(640, 420);
+                window.Show();
+                window.WindowState = FormWindowState.Maximized;
+                Application.DoEvents();
+                AssertTrue(window.WindowState == FormWindowState.Maximized);
+
+                // 选中窗口时读取当前矩形：必须保持最大化状态不变
+                Rectangle bounds = Native.WindowBounds(window.Handle);
+                AssertTrue(bounds.Width > 0 && bounds.Height > 0);
+                AssertTrue(window.WindowState == FormWindowState.Maximized);
+
+                // 只有真正执行动作时才会按需还原
+                Native.RestoreForAction(window.Handle);
+                Application.DoEvents();
+                AssertTrue(window.WindowState == FormWindowState.Normal);
             }
         }
 

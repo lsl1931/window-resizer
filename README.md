@@ -6,7 +6,7 @@
 
 ## 下载与安装
 
-从 [GitHub Releases](https://github.com/lsl1931/window-resizer/releases/latest) 下载 `WindowResizer-Setup-0.2.3.exe`。
+从 [GitHub Releases](https://github.com/lsl1931/window-resizer/releases/latest) 下载 `WindowResizer-Setup-0.2.4.exe`。
 
 安装包为当前用户安装，不需要管理员权限。安装后会创建桌面和开始菜单快捷方式，并注册标准卸载入口。
 

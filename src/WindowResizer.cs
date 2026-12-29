@@ -16,8 +16,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("窗口分辨率与居中工具")]
 [assembly: AssemblyCompany("lsl1931")]
 [assembly: AssemblyProduct("窗口分辨率助手")]
-[assembly: AssemblyVersion("0.2.3.0")]
-[assembly: AssemblyFileVersion("0.2.3.0")]
+[assembly: AssemblyVersion("0.2.4.0")]
+[assembly: AssemblyFileVersion("0.2.4.0")]
 
 namespace WindowResizer
 {
@@ -59,7 +59,7 @@ namespace WindowResizer
 
     public static class UpdateCheck
     {
-        public const string CurrentVersion = "0.2.3";
+        public const string CurrentVersion = "0.2.4";
         public const string LatestReleaseUrl =
             "https://api.github.com/repos/lsl1931/window-resizer/releases/latest";
         public const string ExpectedAssetPrefix = "WindowResizer-Setup-";
@@ -579,12 +579,19 @@ namespace WindowResizer
             return IsWindow(hwnd);
         }
 
+        // 纯读取：只查询当前窗口矩形，绝不改变窗口的最大化/最小化/还原状态。
+        // 选中窗口、刷新尺寸显示时必须用这个，否则只是点选就会把已最大化的窗口还原变小。
         internal static Rectangle WindowBounds(IntPtr hwnd)
         {
-            if (IsIconic(hwnd) || IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE);
             RECT rect;
             GetWindowRect(hwnd, out rect);
             return Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+        }
+
+        // 仅在用户明确点击“应用”或“仅居中”时调用：把最大化/最小化的窗口还原后再调整尺寸和位置。
+        internal static void RestoreForAction(IntPtr hwnd)
+        {
+            if (IsIconic(hwnd) || IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE);
         }
 
         internal static bool Move(IntPtr hwnd, Rectangle target)
@@ -3688,6 +3695,7 @@ namespace WindowResizer
                 SetStatus("宽度和高度需为 1–10000 之间的整数", true);
                 return;
             }
+            Native.RestoreForAction(item.Handle);
             Rectangle bounds = Native.WindowBounds(item.Handle);
             Rectangle area = Native.WorkArea(item.Handle);
             Rectangle target = Geometry.TargetRect(area, bounds, width, height, centerCheck.Checked);
@@ -3745,6 +3753,7 @@ namespace WindowResizer
                 SetStatus("所选窗口已关闭或无响应，请重新选择", true);
                 return;
             }
+            Native.RestoreForAction(item.Handle);
             Rectangle bounds = Native.WindowBounds(item.Handle);
             Rectangle area = Native.WorkArea(item.Handle);
             Rectangle target = Geometry.CenterIn(area, bounds);
