@@ -6,7 +6,7 @@
 
 ## 下载与安装
 
-从 [GitHub Releases](https://github.com/lsl1931/window-resizer/releases/latest) 下载 `WindowResizer-Setup-0.2.0.exe`。
+从 [GitHub Releases](https://github.com/lsl1931/window-resizer/releases/latest) 下载 `WindowResizer-Setup-0.2.1.exe`。
 
 安装包为当前用户安装，不需要管理员权限。安装后会创建桌面和开始菜单快捷方式，并注册标准卸载入口。
 
@@ -20,7 +20,7 @@
   - 16:9：1920×1080、1600×900、1280×720
   - 4:3：1920×1440、1600×1200、1280×960
 - 点击快捷分辨率只填入输入框，不会立即修改窗口。
-- **仅居中**：保持当前尺寸，只移动窗口。
+- **仅居中**：保持当前尺寸，只移动窗口；也可以双击左侧列表中的窗口直接居中。
 - **超大尺寸提醒**：目标尺寸超过当前屏幕工作区时显示提醒，但不会阻止执行。
 - **检查更新**：点击顶栏“检查更新”联网比对 GitHub Releases；已是最新时在状态栏提示，发现新版本时弹窗显示更新说明并可打开下载页。不会自动下载或安装。
 - 刷新窗口列表时保留仍然存在的已选窗口。
@@ -48,7 +48,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
 ```
 
-输出：`dist\installer\WindowResizer-Setup-0.2.0.exe`
+输出：`dist\installer\WindowResizer-Setup-0.2.1.exe`
 
 ## 项目结构
 

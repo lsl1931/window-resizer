@@ -16,8 +16,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("窗口分辨率与居中工具")]
 [assembly: AssemblyCompany("lsl1931")]
 [assembly: AssemblyProduct("窗口分辨率助手")]
-[assembly: AssemblyVersion("0.2.0.0")]
-[assembly: AssemblyFileVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.2.1.0")]
+[assembly: AssemblyFileVersion("0.2.1.0")]
 
 namespace WindowResizer
 {
@@ -59,7 +59,7 @@ namespace WindowResizer
 
     public static class UpdateCheck
     {
-        public const string CurrentVersion = "0.2.0";
+        public const string CurrentVersion = "0.2.1";
         public const string LatestReleaseUrl =
             "https://api.github.com/repos/lsl1931/window-resizer/releases/latest";
         public const string ReleasesPageUrl =
@@ -190,16 +190,38 @@ namespace WindowResizer
         public readonly IntPtr Handle;
         public readonly string Title;
         public readonly string ProcessName;
+        public readonly string ExecutablePath;
         public readonly int Width;
         public readonly int Height;
-        public WindowItem(IntPtr handle, string title, string processName, int width, int height)
+        private Image cachedIcon;
+        private bool iconLoaded;
+
+        public WindowItem(IntPtr handle, string title, string processName, int width, int height, string executablePath)
         {
             Handle = handle;
             Title = title;
             ProcessName = processName;
             Width = width;
             Height = height;
+            ExecutablePath = executablePath ?? "";
         }
+
+        public Image IconImage
+        {
+            get
+            {
+                if (!iconLoaded)
+                {
+                    iconLoaded = true;
+                    Image img = IconCache.ForFile(ExecutablePath);
+                    if (img == null && !string.IsNullOrEmpty(ProcessName))
+                        img = IconCache.ForFileName(ProcessName);
+                    cachedIcon = img;
+                }
+                return cachedIcon;
+            }
+        }
+
         public string SizeText { get { return Width + "×" + Height; } }
         public override string ToString() { return Title; }
     }
@@ -256,9 +278,17 @@ namespace WindowResizer
             out int value, int size);
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
 
         internal static void EnableDpiAwareness()
         {
+            // 优先 PerMonitorV2（Win10 1703+），跨屏拖动时按显示器缩放；失败回退系统 DPI 感知。
+            try
+            {
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+            }
+            catch { }
             try { SetProcessDPIAware(); } catch { }
         }
 
@@ -279,12 +309,19 @@ namespace WindowResizer
                 StringBuilder title = new StringBuilder(length + 1);
                 GetWindowText(hwnd, title, title.Capacity);
                 string processName = "";
+                string exePath = "";
                 uint processId;
                 GetWindowThreadProcessId(hwnd, out processId);
-                try { processName = Process.GetProcessById((int)processId).ProcessName + ".exe"; }
+                try
+                {
+                    Process p = Process.GetProcessById((int)processId);
+                    processName = p.ProcessName + ".exe";
+                    try { exePath = p.MainModule != null ? p.MainModule.FileName : ""; }
+                    catch { }
+                }
                 catch { }
                 result.Add(new WindowItem(hwnd, title.ToString(), processName,
-                    rect.Right - rect.Left, rect.Bottom - rect.Top));
+                    rect.Right - rect.Left, rect.Bottom - rect.Top, exePath));
                 return true;
             }, IntPtr.Zero);
             return result;
@@ -335,32 +372,568 @@ namespace WindowResizer
             catch { return false; }
         }
     }
-    internal sealed class CardPanel : Panel
+    internal static class Palette
     {
-        public CardPanel()
+        public static readonly Color Canvas = Color.FromArgb(0xF4, 0xF6, 0xFA);
+        public static readonly Color Card = Color.White;
+        public static readonly Color Soft = Color.FromArgb(0xF5, 0xF7, 0xFA);
+        public static readonly Color SoftHover = Color.FromArgb(0xEE, 0xF2, 0xF7);
+        public static readonly Color RowHover = Color.FromArgb(0xF2, 0xF4, 0xF8);
+        public static readonly Color DisabledBg = Color.FromArgb(0xEE, 0xF1, 0xF6);
+        public static readonly Color DisabledText = Color.FromArgb(0x5F, 0x69, 0x7B);
+
+        public static readonly Color Line = Color.FromArgb(0xD8, 0xDE, 0xE9);
+        public static readonly Color LineStrong = Color.FromArgb(0xCF, 0xD6, 0xE2);
+
+        public static readonly Color Text = Color.FromArgb(0x1A, 0x22, 0x33);
+        public static readonly Color Secondary = Color.FromArgb(0x53, 0x5D, 0x70);
+        public static readonly Color Muted = Color.FromArgb(0x5B, 0x65, 0x77);
+
+        public static readonly Color Accent = Color.FromArgb(0x2B, 0x5C, 0xE6);
+        public static readonly Color AccentHover = Color.FromArgb(0x24, 0x50, 0xD6);
+        public static readonly Color AccentPressed = Color.FromArgb(0x1D, 0x43, 0xBA);
+        public static readonly Color AccentSoft = Color.FromArgb(0xEE, 0xF3, 0xFF);
+        public static readonly Color AccentSoftHover = Color.FromArgb(0xE3, 0xEB, 0xFF);
+        public static readonly Color AccentBorder = Color.FromArgb(0xB9, 0xCC, 0xFC);
+        public static readonly Color FocusRing = Color.FromArgb(0x6E, 0x96, 0xF8);
+        public static readonly Color FocusHalo = Color.FromArgb(38, 0x2B, 0x5C, 0xE6);
+
+        public static readonly Color Success = Color.FromArgb(0x14, 0x7A, 0x53);
+        public static readonly Color Error = Color.FromArgb(0xC0, 0x35, 0x40);
+        public static readonly Color Warning = Color.FromArgb(0x8A, 0x5A, 0x0A);
+        public static readonly Color WarningBg = Color.FromArgb(0xFF, 0xF8, 0xE8);
+        public static readonly Color WarningLine = Color.FromArgb(0xF0, 0xD4, 0x9A);
+
+        public static readonly Color FooterBg = Color.FromArgb(0xFB, 0xFC, 0xFD);
+
+        // 仅供自动化测试检查对比度组合，不在绘制中引用。
+        internal static Color[][] ContrastPairs()
         {
-            DoubleBuffered = true;
-            BackColor = Ui.Card;
-            Padding = new Padding(1);
+            return new Color[][]
+            {
+                new Color[] { Text, Card },
+                new Color[] { Text, Canvas },
+                new Color[] { Text, Soft },
+                new Color[] { Text, AccentSoft },
+                new Color[] { Secondary, Card },
+                new Color[] { Secondary, Canvas },
+                new Color[] { Secondary, Soft },
+                new Color[] { Secondary, AccentSoft },
+                new Color[] { Secondary, AccentSoftHover },
+                new Color[] { Muted, Card },
+                new Color[] { Muted, Canvas },
+                new Color[] { Muted, Soft },
+                new Color[] { Muted, RowHover },
+                new Color[] { Muted, FooterBg },
+                new Color[] { Muted, AccentSoft },
+                new Color[] { Accent, Card },
+                new Color[] { Accent, Canvas },
+                new Color[] { Accent, Soft },
+                new Color[] { Accent, AccentSoft },
+                new Color[] { Color.White, Accent },
+                new Color[] { Color.White, AccentHover },
+                new Color[] { Color.White, AccentPressed },
+                new Color[] { DisabledText, DisabledBg },
+                new Color[] { Success, Card },
+                new Color[] { Success, FooterBg },
+                new Color[] { Error, Card },
+                new Color[] { Error, FooterBg },
+                new Color[] { Error, AccentSoft },
+                new Color[] { Warning, WarningBg },
+            };
         }
 
-        protected override void OnResize(EventArgs eventargs)
+        internal static double ContrastRatio(Color foreground, Color background)
         {
-            base.OnResize(eventargs);
-            using (GraphicsPath path = Ui.RoundRect(ClientRectangle, 14))
-                Region = new Region(path);
+            double l1 = RelativeLuminance(foreground);
+            double l2 = RelativeLuminance(background);
+            double high = Math.Max(l1, l2);
+            double low = Math.Min(l1, l2);
+            return (high + 0.05) / (low + 0.05);
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        private static double RelativeLuminance(Color color)
         {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle border = ClientRectangle;
-            border.Width -= 1;
-            border.Height -= 1;
-            using (GraphicsPath path = Ui.RoundRect(border, 14))
-            using (Pen pen = new Pen(Ui.Line))
-                e.Graphics.DrawPath(pen, path);
+            return 0.2126 * Linearize(color.R) + 0.7152 * Linearize(color.G) + 0.0722 * Linearize(color.B);
+        }
+
+        private static double Linearize(int channel)
+        {
+            double c = channel / 255.0;
+            return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        }
+
+        internal static Color Blend(Color from, Color to, float t)
+        {
+            if (t < 0F) t = 0F;
+            if (t > 1F) t = 1F;
+            int r = (int)Math.Round(from.R + (to.R - from.R) * t);
+            int g = (int)Math.Round(from.G + (to.G - from.G) * t);
+            int b = (int)Math.Round(from.B + (to.B - from.B) * t);
+            int a = (int)Math.Round(from.A + (to.A - from.A) * t);
+            return Color.FromArgb(a, r, g, b);
+        }
+    }
+
+    internal enum NoticeKind
+    {
+        Hint,
+        Warning,
+        Error
+    }
+
+    internal sealed class UiSnapshot
+    {
+        public bool Selected;
+        public bool CanApply;
+        public bool CenterChecked;
+        public bool Oversize;
+        public string ApplyText = "应用分辨率";
+        public string NoticeText = "";
+        public NoticeKind Notice = NoticeKind.Hint;
+        public string StatusText = "";
+        public bool StatusIsError;
+        public Color StatusColor = Palette.Muted;
+        public Color StatusDotColor = Palette.Success;
+        public string CenterHelpText = "保持窗口当前位置；需要居中时再打开。";
+    }
+
+    // 纯状态推导：输入校验与动作结果严格分离，保证输入非法时一定报错、输入恢复合法后绝不残留错误。
+    internal static class UiStateLogic
+    {
+        public const string InvalidDimensionMessage = "宽度和高度需为 1–10000 之间的整数";
+
+        public static UiSnapshot Resolve(bool hasSelection, string widthText, string heightText,
+            int workAreaWidth, int workAreaHeight, bool centerChecked,
+            string actionMessage, bool actionIsError)
+        {
+            UiSnapshot snap = new UiSnapshot();
+            snap.Selected = hasSelection;
+            snap.CenterChecked = centerChecked;
+            snap.CenterHelpText = !hasSelection
+                ? "选择窗口后，可选择是否居中。"
+                : (centerChecked
+                    ? "调整尺寸后，把窗口放到当前屏幕中央。"
+                    : "保持窗口当前位置；需要居中时再打开。");
+
+            int width = 0;
+            int height = 0;
+            bool validInput = TryParseDimension(widthText, out width) &&
+                              TryParseDimension(heightText, out height);
+
+            // 1. 未选择窗口
+            if (!hasSelection)
+            {
+                snap.CanApply = false;
+                snap.ApplyText = "应用分辨率";
+                snap.Notice = NoticeKind.Hint;
+                snap.NoticeText = "先在左侧选择一个窗口，再设置尺寸。";
+                if (actionIsError && !string.IsNullOrEmpty(actionMessage))
+                {
+                    snap.StatusText = actionMessage;
+                    SetStatusError(snap, true);
+                }
+                else
+                {
+                    snap.StatusText = string.IsNullOrEmpty(actionMessage) ? "请选择一个窗口开始" : actionMessage;
+                    SetStatusError(snap, false);
+                    snap.StatusDotColor = Palette.Muted;
+                }
+                return snap;
+            }
+
+            // 2. 已选择但输入非法：优先级最高，永远显示输入错误，绝不让位给旧动作消息
+            if (!validInput)
+            {
+                snap.CanApply = false;
+                snap.ApplyText = "应用分辨率";
+                snap.Notice = NoticeKind.Error;
+                snap.NoticeText = InvalidDimensionMessage + "。";
+                snap.StatusText = InvalidDimensionMessage;
+                SetStatusError(snap, true);
+                return snap;
+            }
+
+            // 3. 已选择且输入合法
+            snap.Oversize = Geometry.ExceedsWorkArea(
+                new Rectangle(0, 0, workAreaWidth, workAreaHeight), width, height);
+            snap.CanApply = true;
+            snap.ApplyText = "应用 " + width + " × " + height + (centerChecked ? " 并居中" : "");
+
+            if (snap.Oversize)
+            {
+                snap.Notice = NoticeKind.Warning;
+                snap.NoticeText = "大于当前屏幕工作区（" + workAreaWidth + " × " + workAreaHeight +
+                    "），可能覆盖任务栏。";
+            }
+            else
+            {
+                snap.Notice = NoticeKind.Hint;
+                snap.NoticeText = "双击左侧窗口可直接居中 · 预设只填数值";
+            }
+
+            // 若旧错误只是“输入非法”而当前输入已恢复合法，直接忽略过期输入错误，继续走正常分支。
+            bool staleInputError = actionIsError && !string.IsNullOrEmpty(actionMessage) &&
+                actionMessage.IndexOf("1–10000", StringComparison.Ordinal) >= 0;
+            if (staleInputError)
+            {
+                snap.StatusText = "目标 " + width + " × " + height + (centerChecked ? "，应用后居中" : "，保持当前位置");
+                SetStatusError(snap, false);
+                snap.StatusDotColor = snap.Oversize ? Palette.Muted : Palette.Success;
+            }
+            else if (actionIsError && !string.IsNullOrEmpty(actionMessage))
+            {
+                // 例如刚才点击应用时目标窗口无响应/权限不足：保留动作失败原因
+                snap.StatusText = actionMessage;
+                SetStatusError(snap, true);
+            }
+            else if (!string.IsNullOrEmpty(actionMessage))
+            {
+                snap.StatusText = actionMessage;
+                SetStatusError(snap, actionIsError);
+                if (!actionIsError) snap.StatusDotColor = Palette.Success;
+            }
+            else
+            {
+                snap.StatusText = "目标 " + width + " × " + height + (centerChecked ? "，应用后居中" : "，保持当前位置");
+                SetStatusError(snap, false);
+                snap.StatusDotColor = snap.Oversize ? Palette.Muted : Palette.Success;
+            }
+            return snap;
+        }
+
+        private static void SetStatusError(UiSnapshot snap, bool error)
+        {
+            snap.StatusIsError = error;
+            snap.StatusColor = error ? Palette.Error : Palette.Muted;
+            if (error) snap.StatusDotColor = Palette.Error;
+        }
+
+        internal static bool TryParseDimension(string text, out int value)
+        {
+            value = 0;
+            if (string.IsNullOrEmpty(text)) return false;
+            string trimmed = text.Trim();
+            if (trimmed.Length == 0) return false;
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                if (trimmed[i] < '0' || trimmed[i] > '9') return false;
+            }
+            return int.TryParse(trimmed, out value) && value >= 1 && value <= 10000;
+        }
+    }
+
+    // 纯数学插值：保证缓动两端精确为 0/1、动画中途打断时按当前进度连续改向。
+    internal static class MotionMath
+    {
+        public static float EaseOut(float t)
+        {
+            if (t <= 0F) return 0F;
+            if (t >= 1F) return 1F;
+            // 逼近 cubic-bezier(0.2, 0, 0, 1) 的强 ease-out 曲线：起步快、收尾柔和、无过冲
+            float inv = 1F - t;
+            return 1F - inv * inv * inv * inv;
+        }
+
+        public static float Advance(float current, float target, int elapsedMs, int durationMs)
+        {
+            if (durationMs <= 0 || elapsedMs >= durationMs) return target;
+            if (elapsedMs <= 0) return current;
+            float remaining = 1F - (float)elapsedMs / durationMs;
+            // 指数衰减 + ease-out 混合，按剩余进度推进，天然可打断且不跳变
+            float step = 1F - (float)Math.Pow(remaining, 2.4);
+            float clamped = step < 0F ? 0F : (step > 1F ? 1F : step);
+            return current + (target - current) * clamped;
+        }
+
+        internal static bool IsRunning(float current, float target)
+        {
+            return Math.Abs(target - current) > 0.004F;
+        }
+    }
+
+    // 系统“动画效果”总开关缓存；测试或运行中读取失败时默认允许动画。
+    internal static class MotionSettings
+    {
+        private const int SPI_GETCLIENTAREAANIMATION = 0x1042;
+
+        [DllImport("user32.dll")]
+        private static extern bool SystemParametersInfo(int action, int param, ref bool value, int winIni);
+
+        private static int cachedAt;
+        private static bool cachedEnabled = true;
+
+        public static bool AnimationsEnabled()
+        {
+            int now = Environment.TickCount;
+            if (now - cachedAt < 1000 && cachedAt != 0) return cachedEnabled;
+            bool value = true;
+            try
+            {
+                if (SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, ref value, 0))
+                    cachedEnabled = value;
+            }
+            catch { }
+            cachedAt = now;
+            return cachedEnabled;
+        }
+    }
+
+    // 共享动画时钟：只有订阅者存在时才运行，控件销毁或动画结束自动摘除。
+    internal sealed class AnimationClock
+    {
+        private sealed class Entry
+        {
+            public Control Owner;
+            public Action<int> Tick;
+        }
+
+        private static readonly AnimationClock Instance = new AnimationClock();
+        private readonly List<Entry> entries = new List<Entry>();
+        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+        private int lastTick;
+
+        public static AnimationClock Shared { get { return Instance; } }
+
+        private AnimationClock()
+        {
+            timer.Interval = 16;
+            timer.Tick += delegate
+            {
+                int now = Environment.TickCount;
+                int delta = lastTick == 0 ? 16 : now - lastTick;
+                if (delta < 1) delta = 1;
+                if (delta > 64) delta = 64;
+                lastTick = now;
+                TickAll(delta);
+            };
+        }
+
+        public void Register(Control owner, Action<int> onTick)
+        {
+            if (owner == null || onTick == null) return;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (ReferenceEquals(entries[i].Owner, owner))
+                {
+                    entries[i].Tick = onTick;
+                    StartIfNeeded();
+                    return;
+                }
+            }
+            entries.Add(new Entry { Owner = owner, Tick = onTick });
+            owner.Disposed += delegate { Unregister(owner); };
+            StartIfNeeded();
+        }
+
+        public void Unregister(Control owner)
+        {
+            for (int i = entries.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(entries[i].Owner, owner)) entries.RemoveAt(i);
+            }
+            if (entries.Count == 0)
+            {
+                timer.Stop();
+                lastTick = 0;
+            }
+        }
+
+        private void StartIfNeeded()
+        {
+            if (entries.Count == 0 || timer.Enabled) return;
+            lastTick = Environment.TickCount;
+            timer.Start();
+        }
+
+        private void TickAll(int deltaMs)
+        {
+            Entry[] snapshot = entries.ToArray();
+            foreach (Entry entry in snapshot)
+            {
+                if (entry.Owner.IsDisposed || !entries.Contains(entry))
+                {
+                    entries.Remove(entry);
+                    continue;
+                }
+                if (!entry.Owner.Visible && entry.Owner.IsHandleCreated == false)
+                {
+                    // 尚未显示的控件只在自身要求下保持动画；列表内部隐藏项不强制绘制
+                    continue;
+                }
+                try { entry.Tick(deltaMs); }
+                catch { entries.Remove(entry); }
+            }
+            if (entries.Count == 0)
+            {
+                timer.Stop();
+                lastTick = 0;
+            }
+        }
+    }
+
+    internal static class DrawKit
+    {
+        public static GraphicsPath RoundRect(Rectangle bounds, int radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            int diameter = Math.Min(radius * 2, Math.Min(Math.Abs(bounds.Width), Math.Abs(bounds.Height)));
+            if (diameter <= 2 || bounds.Width <= 0 || bounds.Height <= 0)
+            {
+                path.AddRectangle(bounds);
+                path.CloseFigure();
+                return path;
+            }
+            int r = diameter;
+            RectangleF arc = new RectangleF(bounds.X, bounds.Y, r, r);
+            path.AddArc(arc, 180, 90);
+            arc.X = bounds.Right - r;
+            path.AddArc(arc, 270, 90);
+            arc.Y = bounds.Bottom - r;
+            path.AddArc(arc, 0, 90);
+            arc.X = bounds.X;
+            path.AddArc(arc, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        public static void FillRound(Graphics g, Rectangle bounds, int radius, Color color)
+        {
+            if (color.A == 0 || bounds.Width <= 0 || bounds.Height <= 0) return;
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = RoundRect(bounds, radius))
+            using (SolidBrush brush = new SolidBrush(color))
+                g.FillPath(brush, path);
+            g.SmoothingMode = old;
+        }
+
+        public static void StrokeRound(Graphics g, Rectangle bounds, int radius, Color color, float width)
+        {
+            if (color.A == 0 || bounds.Width <= 1 || bounds.Height <= 1) return;
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            RectangleF rect = new RectangleF(
+                bounds.X + (width - 1) * 0.5f,
+                bounds.Y + (width - 1) * 0.5f,
+                bounds.Width - width,
+                bounds.Height - width);
+            int rad = Math.Max(1, radius - (int)((width - 1) * 0.5f));
+            using (GraphicsPath path = RoundRectF(rect, rad))
+            using (Pen pen = new Pen(color, width))
+            {
+                pen.Alignment = PenAlignment.Center;
+                g.DrawPath(pen, path);
+            }
+            g.SmoothingMode = old;
+        }
+
+        public static GraphicsPath RoundRectF(RectangleF bounds, float radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            float d = Math.Min(radius * 2F, Math.Min(Math.Abs(bounds.Width), Math.Abs(bounds.Height)));
+            if (d <= 1F || bounds.Width <= 0F || bounds.Height <= 0F)
+            {
+                path.AddRectangle(bounds);
+                path.CloseFigure();
+                return path;
+            }
+            RectangleF arc = new RectangleF(bounds.X, bounds.Y, d, d);
+            path.AddArc(arc, 180, 90);
+            arc.X = bounds.Right - d;
+            path.AddArc(arc, 270, 90);
+            arc.Y = bounds.Bottom - d;
+            path.AddArc(arc, 0, 90);
+            arc.X = bounds.X;
+            path.AddArc(arc, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        public static void FillCircle(Graphics g, float cx, float cy, float r, Color color)
+        {
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush brush = new SolidBrush(color))
+                g.FillEllipse(brush, cx - r, cy - r, r * 2F, r * 2F);
+            g.SmoothingMode = old;
+        }
+
+        // 矢量线条图标：统一在 16×16 网格、1.5px 线宽绘制，绝不使用字体符号。
+        public static void DrawGlyph(Graphics g, string kind, RectangleF box, Color color, float stroke)
+        {
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (Pen pen = new Pen(color, stroke))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                float x = box.X, y = box.Y, w = box.Width, h = box.Height;
+                if (kind == "refresh")
+                {
+                    DrawRefreshArc(g, pen, new RectangleF(x + w * 0.17f, y + h * 0.17f, w * 0.66f, h * 0.66f), 300f);
+                    using (SolidBrush b = new SolidBrush(color))
+                    {
+                        g.FillPolygon(b, new PointF[] {
+                            new PointF(x + w * 0.86f, y + h * 0.10f),
+                            new PointF(x + w * 0.50f, y + h * 0.16f),
+                            new PointF(x + w * 0.80f, y + h * 0.44f)
+                        });
+                    }
+                }
+                else if (kind == "download")
+                {
+                    // 向下箭头 + 底部托盘：语义“获取新版本”
+                    g.DrawLine(pen, x + w * 0.5f, y + h * 0.14f, x + w * 0.5f, y + h * 0.62f);
+                    g.DrawLine(pen, x + w * 0.29f, y + h * 0.43f, x + w * 0.5f, y + h * 0.64f);
+                    g.DrawLine(pen, x + w * 0.71f, y + h * 0.43f, x + w * 0.5f, y + h * 0.64f);
+                    g.DrawLine(pen, x + w * 0.2f, y + h * 0.84f, x + w * 0.8f, y + h * 0.84f);
+                }
+                else if (kind == "cross")
+                {
+                    g.DrawLine(pen, x + w * 0.28f, y + h * 0.28f, x + w * 0.72f, y + h * 0.72f);
+                    g.DrawLine(pen, x + w * 0.72f, y + h * 0.28f, x + w * 0.28f, y + h * 0.72f);
+                }
+                else if (kind == "warn")
+                {
+                    PointF[] tri = new PointF[] {
+                        new PointF(x + w * 0.5f, y + h * 0.13f),
+                        new PointF(x + w * 0.9f, y + h * 0.83f),
+                        new PointF(x + w * 0.1f, y + h * 0.83f)
+                    };
+                    g.DrawPolygon(pen, tri);
+                    g.DrawLine(pen, x + w * 0.5f, y + h * 0.37f, x + w * 0.5f, y + h * 0.61f);
+                    FillCircle(g, x + w * 0.5f, y + h * 0.73f, stroke * 0.48f, color);
+                }
+                else if (kind == "info")
+                {
+                    using (Pen ring = new Pen(color, stroke))
+                    {
+                        ring.StartCap = LineCap.Round;
+                        ring.EndCap = LineCap.Round;
+                        g.DrawEllipse(ring, x + w * 0.14f, y + h * 0.14f, w * 0.72f, h * 0.72f);
+                    }
+                    g.DrawLine(pen, x + w * 0.5f, y + h * 0.45f, x + w * 0.5f, y + h * 0.68f);
+                    FillCircle(g, x + w * 0.5f, y + h * 0.33f, stroke * 0.48f, color);
+                }
+                else if (kind == "check")
+                {
+                    PointF[] pts = new PointF[] {
+                        new PointF(x + w * 0.22f, y + h * 0.53f),
+                        new PointF(x + w * 0.43f, y + h * 0.73f),
+                        new PointF(x + w * 0.78f, y + h * 0.30f)
+                    };
+                    g.DrawLines(pen, pts);
+                }
+            }
+            g.SmoothingMode = old;
+        }
+
+        private static void DrawRefreshArc(Graphics g, Pen pen, RectangleF rect, float sweep)
+        {
+            // 留出右上角箭头位置，圆弧从 35° 起扫 300°
+            g.DrawArc(pen, rect, 35f, sweep);
         }
     }
 
@@ -378,7 +951,8 @@ namespace WindowResizer
             BackColor = back;
             lineColor = line;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
-                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                ControlStyles.SupportsTransparentBackColor, true);
         }
 
         public void SetTone(Color fore, Color back, Color line)
@@ -391,28 +965,337 @@ namespace WindowResizer
 
         protected override void OnPaintBackground(PaintEventArgs pevent)
         {
-            Color back = Parent != null ? Parent.BackColor : Ui.Card;
-            if (back.A == 255)
-                using (SolidBrush brush = new SolidBrush(back))
-                    pevent.Graphics.FillRectangle(brush, ClientRectangle);
+            // 始终用父容器不透明底色铺满，避免父容器为 Transparent 时角落残留旧像素。
+            Color back = Parent != null ? Ui.EffectiveBackColor(Parent) : Palette.Card;
+            if (back.A < 255) back = Palette.Card;
+            using (SolidBrush brush = new SolidBrush(back))
+                pevent.Graphics.FillRectangle(brush, ClientRectangle);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle bounds = ClientRectangle;
-            bounds.Width -= 1;
-            bounds.Height -= 1;
-            using (GraphicsPath path = Ui.RoundRect(bounds, bounds.Height / 2))
-            using (SolidBrush fill = new SolidBrush(BackColor))
-            using (Pen pen = new Pen(lineColor))
-            {
-                e.Graphics.FillPath(fill, path);
-                e.Graphics.DrawPath(pen, path);
-            }
+            Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
+            DrawKit.FillRound(e.Graphics, bounds, Height / 2, BackColor);
+            if (lineColor.A > 0)
+                DrawKit.StrokeRound(e.Graphics, bounds, Height / 2, lineColor, 1F);
             TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ForeColor,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
-                TextFormatFlags.NoPrefix);
+                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    internal enum ButtonVisualKind
+    {
+        Primary,
+        Secondary,
+        Quiet
+    }
+
+    internal sealed class ActionButton : Control
+    {
+        private readonly ButtonVisualKind kind;
+        private bool hovered;
+        private bool pressed;
+        private bool isDefault;
+        private string glyph;
+        private float glyphSpin;
+        private float hoverAmount;
+        private float pressAmount;
+        private bool glyphSpinning;
+
+        public ActionButton(ButtonVisualKind style, string text)
+        {
+            kind = style;
+            Text = text;
+            Font = Ui.Font(style == ButtonVisualKind.Primary ? 10.5F : 9.5F,
+                style == ButtonVisualKind.Primary ? FontStyle.Bold : FontStyle.Regular);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
+            TabStop = true;
+            Cursor = Cursors.Hand;
+            Size = new Size(100, 38);
+        }
+
+        public override string Text
+        {
+            get { return base.Text; }
+            set { if (base.Text != value) { base.Text = value; Invalidate(); } }
+        }
+
+        public bool IsDefault
+        {
+            get { return isDefault; }
+            set { isDefault = value; Invalidate(); }
+        }
+
+        public string Glyph
+        {
+            get { return glyph; }
+            set { glyph = value; Invalidate(); }
+        }
+
+#if SELF_TEST
+        public void TriggerClickForTest() { OnClick(EventArgs.Empty); }
+#endif
+
+        public void SetSpinning(bool spinning)
+        {
+            if (glyphSpinning == spinning) return;
+            glyphSpinning = spinning;
+            if (!spinning) glyphSpin = 0F;
+            if (spinning) AnimationClock.Shared.Register(this, OnSpinTick);
+            else { AnimationClock.Shared.Unregister(this); Invalidate(); }
+        }
+
+        private void OnSpinTick(int deltaMs)
+        {
+            glyphSpin = (glyphSpin + deltaMs * 0.36F) % 360F;
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            hovered = true;
+            StartAnimation();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hovered = false;
+            pressed = false;
+            StartAnimation();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left && Enabled)
+            {
+                Focus();
+                pressed = true;
+                StartAnimation();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (pressed)
+            {
+                pressed = false;
+                StartAnimation();
+            }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if ((e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) && Enabled && !pressed)
+            {
+                pressed = true;
+                StartAnimation();
+                e.Handled = true;
+            }
+        }
+
+        protected override void OnKeyUp(KeyEventArgs e)
+        {
+            base.OnKeyUp(e);
+            if (pressed && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter))
+            {
+                pressed = false;
+                StartAnimation();
+                OnClick(EventArgs.Empty);
+                e.Handled = true;
+            }
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            if (!Enabled)
+            {
+                hovered = false;
+                pressed = false;
+                hoverAmount = 0F;
+                pressAmount = 0F;
+                AnimationClock.Shared.Unregister(this);
+            }
+            Invalidate();
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            Invalidate();
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            pressed = false;
+            StartAnimation();
+        }
+
+        private void StartAnimation()
+        {
+            if (!Enabled || !MotionSettings.AnimationsEnabled() || !Visible)
+            {
+                hoverAmount = hovered && Enabled ? 1F : 0F;
+                pressAmount = pressed && Enabled ? 1F : 0F;
+                AnimationClock.Shared.Unregister(this);
+                Invalidate();
+                return;
+            }
+            AnimationClock.Shared.Register(this, OnAnimTick);
+        }
+
+        private void OnAnimTick(int deltaMs)
+        {
+            float targetHover = hovered && Enabled ? 1F : 0F;
+            float targetPress = pressed && Enabled ? 1F : 0F;
+            hoverAmount = MotionMath.Advance(hoverAmount, targetHover, deltaMs, 140);
+            pressAmount = MotionMath.Advance(pressAmount, targetPress, deltaMs, 110);
+            if (!MotionMath.IsRunning(hoverAmount, targetHover) &&
+                !MotionMath.IsRunning(pressAmount, targetPress))
+            {
+                hoverAmount = targetHover;
+                pressAmount = targetPress;
+                AnimationClock.Shared.Unregister(this);
+            }
+            Invalidate();
+        }
+
+        private void ResolveColors(out Color bg, out Color fg, out Color border)
+        {
+            if (!Enabled)
+            {
+                if (kind == ButtonVisualKind.Primary)
+                {
+                    bg = Palette.DisabledBg; fg = Palette.DisabledText; border = Palette.DisabledBg;
+                }
+                else if (kind == ButtonVisualKind.Quiet)
+                {
+                    bg = Color.Transparent; fg = Palette.DisabledText; border = Color.Transparent;
+                }
+                else
+                {
+                    bg = Palette.DisabledBg; fg = Palette.DisabledText; border = Palette.Line;
+                }
+                return;
+            }
+            if (kind == ButtonVisualKind.Primary)
+            {
+                bg = Palette.Blend(Palette.Accent, Palette.AccentHover, hoverAmount);
+                bg = Palette.Blend(bg, Palette.AccentPressed, pressAmount);
+                fg = Color.White;
+                border = bg;
+            }
+            else if (kind == ButtonVisualKind.Quiet)
+            {
+                Color idle = Parent != null ? Ui.EffectiveBackColor(Parent) : Palette.Card;
+                bg = Palette.Blend(idle, Palette.RowHover, hoverAmount);
+                bg = Palette.Blend(bg, Palette.SoftHover, pressAmount);
+                fg = Palette.Text;
+                border = Color.Transparent;
+            }
+            else
+            {
+                bg = Palette.Blend(Palette.Card, Palette.Soft, hoverAmount);
+                bg = Palette.Blend(bg, Palette.SoftHover, pressAmount);
+                fg = Palette.Text;
+                border = Palette.Blend(Palette.LineStrong, Palette.FocusRing, hoverAmount * 0.45F);
+            }
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent)
+        {
+            Color parentBack = Parent != null ? Ui.EffectiveBackColor(Parent) : Palette.Card;
+            if (parentBack.A < 255) parentBack = Palette.Card;
+            using (SolidBrush brush = new SolidBrush(parentBack))
+                pevent.Graphics.FillRectangle(brush, ClientRectangle);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Color bg, fg, border;
+            ResolveColors(out bg, out fg, out border);
+            Rectangle outer = new Rectangle(0, 0, Width - 1, Height - 1);
+            int radius = kind == ButtonVisualKind.Quiet ? 8 : 10;
+
+            if (bg.A > 0)
+                DrawKit.FillRound(e.Graphics, outer, radius, bg);
+            if (border.A > 0)
+                DrawKit.StrokeRound(e.Graphics, outer, radius, border, 1F);
+
+            if ((Focused && ShowFocusCues) || (isDefault && kind == ButtonVisualKind.Primary && Enabled))
+            {
+                Color ring = (Focused && ShowFocusCues) ? Palette.FocusRing : Color.FromArgb(90, 255, 255, 255);
+                DrawKit.StrokeRound(e.Graphics, outer, radius, ring, 1.4F);
+            }
+
+            Size textSize = TextRenderer.MeasureText(e.Graphics, Text, Font,
+                new Size(2000, 200), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            int totalW = textSize.Width;
+            bool hasGlyph = !string.IsNullOrEmpty(glyph);
+            int glyphBox = 16;
+            if (hasGlyph) totalW += glyphBox + 6;
+            int startX = (Width - totalW) / 2;
+            if (startX < 6) startX = 6;
+
+            if (hasGlyph)
+            {
+                GraphicsState state = e.Graphics.Save();
+                float cx = startX + glyphBox * 0.5f;
+                float cy = Height * 0.5f;
+                if (glyphSpinning && MotionSettings.AnimationsEnabled())
+                {
+                    e.Graphics.TranslateTransform(cx, cy);
+                    e.Graphics.RotateTransform(glyphSpin);
+                    e.Graphics.TranslateTransform(-cx, -cy);
+                }
+                DrawKit.DrawGlyph(e.Graphics, glyph,
+                    new RectangleF(startX, cy - glyphBox * 0.5f, glyphBox, glyphBox), fg, 1.5F);
+                e.Graphics.Restore(state);
+                startX += glyphBox + 6;
+            }
+
+            Rectangle textRect = new Rectangle(startX, 0, Width - startX - 2, Height);
+            TextRenderer.DrawText(e.Graphics, Text, Font, textRect, fg,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left |
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        }
+    }
+
+    internal sealed class CardPanel : Panel
+    {
+        public CardPanel()
+        {
+            DoubleBuffered = true;
+            BackColor = Palette.Canvas;
+            // 14px 内边距让直角子面板完全落在圆角内切区域之外，父控件先画圆角白卡+边框，子控件永远不会盖住圆角或边线。
+            Padding = new Padding(12, 2, 12, 4);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent)
+        {
+            Color outer = Parent != null ? Ui.EffectiveBackColor(Parent) : Palette.Canvas;
+            if (outer.A < 255) outer = Palette.Canvas;
+            using (SolidBrush brush = new SolidBrush(outer))
+                pevent.Graphics.FillRectangle(brush, ClientRectangle);
+            DrawKit.FillRound(pevent.Graphics, new Rectangle(0, 0, Width - 1, Height - 1), 14, Palette.Card);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            // 上下左右边界 1px 灰线；子控件受 Padding 约束不会覆盖左/右/底边，顶边在子控件之上因此需防止顶部白块压线：
+            // 顶部 shell 第一行是标题栏（header.Margin 让出 1px 顶部间距给边框），此处正常画线即可。
+            DrawKit.StrokeRound(e.Graphics, new Rectangle(0, 0, Width - 1, Height - 1), 14, Palette.Line, 1F);
         }
     }
 
@@ -421,27 +1304,36 @@ namespace WindowResizer
         private readonly TextBox input;
         private readonly Label caption;
         private readonly Label unit;
+        private bool hovered;
+        private float hoverAmount;
+        private float focusAmount;
 
         public FieldPanel(string captionText, string unitText, TextBox textBox)
         {
             DoubleBuffered = true;
-            BackColor = Color.White;
+            BackColor = Palette.Card;
             Dock = DockStyle.Fill;
             Margin = new Padding(0);
-            Padding = new Padding(12, 6, 12, 6);
+            Padding = new Padding(14, 8, 14, 8);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
 
             input = textBox;
             input.BorderStyle = BorderStyle.None;
             input.TextAlign = HorizontalAlignment.Right;
-            input.Font = Ui.Font(17F, FontStyle.Bold);
-            input.ForeColor = Ui.Text;
-            input.BackColor = Color.White;
+            input.Font = Ui.Font(20F, FontStyle.Bold);
+            input.ForeColor = Palette.Text;
+            input.BackColor = Palette.Card;
             input.Margin = new Padding(0);
-            input.Dock = DockStyle.Fill;
-            input.MinimumSize = new Size(0, 28);
-            input.GotFocus += delegate { Invalidate(); };
-            input.LostFocus += delegate { Invalidate(); };
+            input.Dock = DockStyle.None;
+            input.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            input.MinimumSize = new Size(0, 30);
+            input.GotFocus += delegate { FocusChanged(); };
+            input.LostFocus += delegate { FocusChanged(); };
             input.EnabledChanged += delegate { ApplyTone(); };
+            input.MouseEnter += delegate { hovered = true; StartFieldAnimation(); };
+            input.MouseLeave += delegate { hovered = CursorInside(); StartFieldAnimation(); };
+            input.Click += delegate { if (input.Enabled) input.SelectAll(); };
 
             TableLayoutPanel grid = new TableLayoutPanel();
             grid.Dock = DockStyle.Fill;
@@ -454,12 +1346,17 @@ namespace WindowResizer
             grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
             grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-            caption = Ui.Label(captionText, 8.5F, Ui.Muted);
+            caption = Ui.Label(captionText, 9F, Palette.Muted);
             caption.Anchor = AnchorStyles.Left;
             caption.Margin = new Padding(0);
-            unit = Ui.Label(unitText, 8.5F, Ui.Muted);
+            unit = Ui.Label(unitText, 9F, Palette.Muted);
             unit.Anchor = AnchorStyles.Right;
             unit.Margin = new Padding(0);
+            caption.MouseEnter += delegate { hovered = true; StartFieldAnimation(); };
+            unit.MouseEnter += delegate { hovered = true; StartFieldAnimation(); };
+            caption.MouseLeave += delegate { hovered = CursorInside(); StartFieldAnimation(); };
+            unit.MouseLeave += delegate { hovered = CursorInside(); StartFieldAnimation(); };
+
             grid.Controls.Add(caption, 0, 0);
             grid.Controls.Add(unit, 1, 0);
             grid.Controls.Add(input, 0, 1);
@@ -468,43 +1365,94 @@ namespace WindowResizer
             ApplyTone();
         }
 
-        private void ApplyTone()
+        private bool CursorInside()
         {
-            bool on = input.Enabled;
-            BackColor = on ? Color.White : Ui.Soft;
-            input.BackColor = BackColor;
-            input.ForeColor = on ? Ui.Text : Ui.Subtle;
-            caption.ForeColor = on ? Ui.Muted : Ui.Subtle;
-            unit.ForeColor = caption.ForeColor;
+            Point pt = PointToClient(Cursor.Position);
+            return ClientRectangle.Contains(pt);
+        }
+
+        private void FocusChanged()
+        {
+            ApplyTone();
+            StartFieldAnimation();
+        }
+
+        private void StartFieldAnimation()
+        {
+            if (!MotionSettings.AnimationsEnabled())
+            {
+                hoverAmount = hovered && input.Enabled ? 1F : 0F;
+                focusAmount = input.Focused ? 1F : 0F;
+                ApplyTone();
+                Invalidate();
+                return;
+            }
+            AnimationClock.Shared.Register(this, OnFieldTick);
+        }
+
+        private void OnFieldTick(int deltaMs)
+        {
+            float targetHover = hovered && input.Enabled ? 1F : 0F;
+            float targetFocus = input.Focused && input.Enabled ? 1F : 0F;
+            hoverAmount = MotionMath.Advance(hoverAmount, targetHover, deltaMs, 140);
+            focusAmount = MotionMath.Advance(focusAmount, targetFocus, deltaMs, 160);
+            ApplyTone();
+            if (!MotionMath.IsRunning(hoverAmount, targetHover) &&
+                !MotionMath.IsRunning(focusAmount, targetFocus))
+            {
+                hoverAmount = targetHover;
+                focusAmount = targetFocus;
+                AnimationClock.Shared.Unregister(this);
+            }
             Invalidate();
         }
 
-        protected override void OnResize(EventArgs eventargs)
+        private void ApplyTone()
         {
-            base.OnResize(eventargs);
-            using (GraphicsPath path = Ui.RoundRect(ClientRectangle, 10))
-                Region = new Region(path);
+            bool on = input.Enabled;
+            Color baseBg = on
+                ? Palette.Blend(Palette.Card, Palette.Soft, hoverAmount * 0.55F)
+                : Palette.Soft;
+            BackColor = baseBg;
+            input.BackColor = baseBg;
+            input.ForeColor = on ? Palette.Text : Palette.DisabledText;
+            caption.ForeColor = on ? Palette.Muted : Palette.DisabledText;
+            unit.ForeColor = caption.ForeColor;
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            hovered = true;
+            StartFieldAnimation();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hovered = CursorInside();
+            StartFieldAnimation();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent)
+        {
+            Color parentBack = Parent != null ? Ui.EffectiveBackColor(Parent) : Palette.Card;
+            using (SolidBrush brush = new SolidBrush(parentBack))
+                pevent.Graphics.FillRectangle(brush, ClientRectangle);
+            DrawKit.FillRound(pevent.Graphics, new Rectangle(0, 0, Width - 1, Height - 1), 10, BackColor);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle border = ClientRectangle;
-            border.Width -= 1;
-            border.Height -= 1;
-            bool focused = input.Focused;
-            Color line = focused ? Ui.Accent : (input.Enabled ? Ui.LineStrong : Ui.Line);
-            using (GraphicsPath path = Ui.RoundRect(border, 10))
-            using (Pen pen = new Pen(line))
-                e.Graphics.DrawPath(pen, path);
-            if (focused)
+            Rectangle border = new Rectangle(0, 0, Width - 1, Height - 1);
+            Color idleLine = input.Enabled ? Palette.LineStrong : Palette.Line;
+            Color line = Palette.Blend(idleLine, Palette.Accent, focusAmount);
+            DrawKit.StrokeRound(e.Graphics, border, 10, line, focusAmount > 0.5F ? 1.4F : 1F);
+            if (focusAmount > 0.02F)
             {
-                Rectangle inner = border;
-                inner.Inflate(-1, -1);
-                using (GraphicsPath path = Ui.RoundRect(inner, 9))
-                using (Pen pen = new Pen(Color.FromArgb(70, Ui.Accent)))
-                    e.Graphics.DrawPath(pen, path);
+                Color halo = Palette.Blend(Palette.Card, Color.FromArgb(55, Palette.FocusRing), focusAmount);
+                DrawKit.StrokeRound(e.Graphics, border, 10, halo, 2.5F);
             }
         }
     }
@@ -512,6 +1460,11 @@ namespace WindowResizer
     internal sealed class SwitchCheck : Control
     {
         private bool isChecked;
+        private bool hovered;
+        private bool pressed;
+        private float progress;
+        private float hoverAmount;
+        private float pressAmount;
 
         public event EventHandler CheckedChanged;
 
@@ -519,11 +1472,13 @@ namespace WindowResizer
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                ControlStyles.SupportsTransparentBackColor, true);
+                ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
             BackColor = Color.Transparent;
-            Size = new Size(40, 22);
+            Size = new Size(44, 24);
+            MinimumSize = new Size(44, 24);
             Cursor = Cursors.Hand;
             TabStop = true;
+            AccessibleName = "应用后居中到当前屏幕";
         }
 
         public bool Checked
@@ -533,161 +1488,429 @@ namespace WindowResizer
             {
                 if (isChecked == value) return;
                 isChecked = value;
-                Invalidate();
+                AccessibleDefaultActionDescription = isChecked ? "关闭" : "打开";
+                StartSwitchAnimation();
                 EventHandler handler = CheckedChanged;
                 if (handler != null) handler(this, EventArgs.Empty);
             }
         }
 
+        public void SyncImmediate()
+        {
+            progress = isChecked ? 1F : 0F;
+            Invalidate();
+        }
+
+        protected override void OnClick(EventArgs e)
+        {
+            // 鼠标和键盘统一定义在 MouseUp / KeyDown 中处理，避免双击翻转。
+            base.OnClick(e);
+        }
+
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button == MouseButtons.Left) Checked = !Checked;
+            if (e.Button == MouseButtons.Left && Enabled)
+            {
+                Focus();
+                pressed = true;
+                StartSwitchAnimation();
+            }
         }
 
-        protected override bool IsInputKey(Keys keyData)
+        protected override void OnMouseUp(MouseEventArgs e)
         {
-            return keyData == Keys.Space || base.IsInputKey(keyData);
+            base.OnMouseUp(e);
+            bool wasPressed = pressed;
+            pressed = false;
+            if (wasPressed && Enabled && ClientRectangle.Contains(e.Location))
+                Checked = !Checked;
+            StartSwitchAnimation();
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            hovered = true;
+            StartSwitchAnimation();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hovered = false;
+            pressed = false;
+            StartSwitchAnimation();
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
-            if (e.KeyCode == Keys.Space)
+            if ((e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) && Enabled)
             {
+                pressed = true;
+                StartSwitchAnimation();
+                e.Handled = true;
+            }
+        }
+
+        protected override void OnKeyUp(KeyEventArgs e)
+        {
+            base.OnKeyUp(e);
+            if ((e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) && pressed && Enabled)
+            {
+                pressed = false;
                 Checked = !Checked;
                 e.Handled = true;
             }
         }
 
+        protected override bool IsInputKey(Keys keyData)
+        {
+            return keyData == Keys.Space || keyData == Keys.Enter || base.IsInputKey(keyData);
+        }
+
         protected override void OnEnabledChanged(EventArgs e)
         {
             base.OnEnabledChanged(e);
+            if (!Enabled)
+            {
+                hovered = false;
+                pressed = false;
+                hoverAmount = 0F;
+                pressAmount = 0F;
+            }
+            StartSwitchAnimation();
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
             Invalidate();
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            pressed = false;
+            StartSwitchAnimation();
+        }
+
+        private void StartSwitchAnimation()
+        {
+            if (!MotionSettings.AnimationsEnabled() || !Visible)
+            {
+                progress = isChecked ? 1F : 0F;
+                hoverAmount = hovered && Enabled ? 1F : 0F;
+                pressAmount = pressed && Enabled ? 1F : 0F;
+                AnimationClock.Shared.Unregister(this);
+                Invalidate();
+                return;
+            }
+            AnimationClock.Shared.Register(this, OnSwitchTick);
+        }
+
+        private void OnSwitchTick(int deltaMs)
+        {
+            float targetProgress = isChecked ? 1F : 0F;
+            float targetHover = hovered && Enabled ? 1F : 0F;
+            float targetPress = pressed && Enabled ? 1F : 0F;
+            progress = MotionMath.Advance(progress, targetProgress, deltaMs, 180);
+            hoverAmount = MotionMath.Advance(hoverAmount, targetHover, deltaMs, 130);
+            pressAmount = MotionMath.Advance(pressAmount, targetPress, deltaMs, 100);
+            if (!MotionMath.IsRunning(progress, targetProgress) &&
+                !MotionMath.IsRunning(hoverAmount, targetHover) &&
+                !MotionMath.IsRunning(pressAmount, targetPress))
+            {
+                progress = targetProgress;
+                hoverAmount = targetHover;
+                pressAmount = targetPress;
+                AnimationClock.Shared.Unregister(this);
+            }
+            Invalidate();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent)
+        {
+            Color parentBack = Parent != null ? Ui.EffectiveBackColor(Parent) : Palette.Card;
+            if (parentBack.A < 255) parentBack = Palette.Card;
+            using (SolidBrush brush = new SolidBrush(parentBack))
+                pevent.Graphics.FillRectangle(brush, ClientRectangle);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Color track = !Enabled
-                ? Color.FromArgb(216, 222, 233)
-                : (isChecked ? Ui.Accent : Color.FromArgb(199, 207, 221));
-            Rectangle trackRect = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (GraphicsPath path = Ui.RoundRect(trackRect, Height / 2))
-            using (SolidBrush brush = new SolidBrush(track))
-                e.Graphics.FillPath(brush, path);
-            int knob = Height - 4;
-            int left = isChecked ? Width - knob - 2 : 2;
-            using (SolidBrush brush = new SolidBrush(Color.White))
-                e.Graphics.FillEllipse(brush, left, 2, knob, knob);
+            Color trackOff = Enabled
+                ? Palette.Blend(Color.FromArgb(0xCF, 0xD6, 0xE2), Color.FromArgb(0xBC, 0xC5, 0xD4), hoverAmount)
+                : Color.FromArgb(0xE4, 0xE8, 0xF0);
+            Color trackOn = Enabled
+                ? Palette.Blend(Palette.Accent, Palette.AccentHover, hoverAmount * 0.7F)
+                : Color.FromArgb(0xD5, 0xDD, 0xF2);
+            Color track = Palette.Blend(trackOff, trackOn, progress);
+
+            Rectangle trackRect = new Rectangle(0, 1, Width - 1, 22);
+            DrawKit.FillRound(e.Graphics, trackRect, 11, track);
+
+            if (Focused && ShowFocusCues)
+                DrawKit.StrokeRound(e.Graphics, new Rectangle(0, 0, Width - 1, Height - 1), 12,
+                    Palette.FocusRing, 1.4F);
+
+            // 按压时圆球轻微拉长，轨道进度与颜色严格同步
+            float travel = 18F * progress;
+            float diameter = pressed && Enabled ? 19F : 18F;
+            float left = 3F + travel - (pressed && Enabled ? (isChecked ? diameter - 18F : 0F) : 0F);
+            float cx = left + diameter * 0.5F;
+            float cy = 12F;
+            DrawKit.FillCircle(e.Graphics, cx + 0.5F, cy + 0.8F, diameter * 0.5F, Color.FromArgb(38, 0, 0, 0));
+            DrawKit.FillCircle(e.Graphics, cx, cy, diameter * 0.5F, Color.White);
         }
     }
 
     internal sealed class NoticePanel : Panel
     {
-        private readonly Label message;
-        private readonly bool dashed;
-        private readonly Color lineColor;
+        private string message = "";
+        private NoticeKind kind = NoticeKind.Hint;
+        private float alpha = 1F;
+        private string pendingText;
+        private int fadeDirection = 1;
 
-        public NoticePanel(string glyph, bool warning)
+        public NoticePanel()
         {
             DoubleBuffered = true;
-            dashed = !warning;
-            BackColor = warning ? Ui.WarningBg : Ui.Soft;
-            lineColor = warning ? Ui.WarningLine : Ui.LineStrong;
-            Padding = new Padding(12, 0, 12, 0);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Font = Ui.Font(9F);
+            Margin = new Padding(0);
+            BackColor = Palette.Soft;
+            ApplyKindColors();
+        }
 
-            message = Ui.Label("", 9F, warning ? Ui.Warning : Ui.Muted);
-            message.AutoSize = false;
-            message.Dock = DockStyle.Fill;
-            message.TextAlign = ContentAlignment.MiddleLeft;
-            message.AutoEllipsis = true;
-            message.Margin = new Padding(0);
-            if (string.IsNullOrEmpty(glyph))
+        public NoticeKind Kind
+        {
+            get { return kind; }
+            set
             {
-                Controls.Add(message);
+                if (kind == value) return;
+                kind = value;
+                ApplyKindColors();
+                Invalidate();
             }
-            else
-            {
-                Label icon = Ui.Label(glyph, 8.5F, warning ? Ui.Warning : Ui.Muted, FontStyle.Bold);
-                icon.AutoSize = false;
-                icon.Dock = DockStyle.Left;
-                icon.Width = 20;
-                icon.TextAlign = ContentAlignment.MiddleLeft;
-                Controls.Add(message);
-                Controls.Add(icon);
-            }
+        }
+
+        private Color TargetFill()
+        {
+            if (kind == NoticeKind.Warning) return Palette.WarningBg;
+            if (kind == NoticeKind.Error) return Color.FromArgb(0xFD, 0xF1, 0xF2);
+            return Palette.Soft;
+        }
+
+        private Color TargetTextColor()
+        {
+            if (kind == NoticeKind.Warning) return Palette.Warning;
+            if (kind == NoticeKind.Error) return Palette.Error;
+            return Palette.Muted;
+        }
+
+        private Color TargetLineColor()
+        {
+            if (kind == NoticeKind.Warning) return Palette.WarningLine;
+            if (kind == NoticeKind.Error) return Color.FromArgb(0xF3, 0xC2, 0xC7);
+            return Palette.Line;
+        }
+
+        private void ApplyKindColors()
+        {
+            Invalidate();
         }
 
         public string Message
         {
-            get { return message.Text; }
-            set { message.Text = value; }
+            get { return message; }
+            set
+            {
+                value = value ?? "";
+                if (message == value && pendingText == null) return;
+                if (!MotionSettings.AnimationsEnabled() || !IsHandleCreated || alpha <= 0.05F)
+                {
+                    message = value;
+                    pendingText = null;
+                    alpha = 1F;
+                    fadeDirection = 1;
+                    AnimationClock.Shared.Unregister(this);
+                    Invalidate();
+                    return;
+                }
+                if (alpha < 0.35F)
+                {
+                    // 已经很透明时直接换字，避免闪烁感
+                    message = value;
+                    pendingText = null;
+                    fadeDirection = 1;
+                    alpha = 0.35F;
+                }
+                else
+                {
+                    pendingText = value;
+                    fadeDirection = -1;
+                }
+                AnimationClock.Shared.Register(this, OnFadeTick);
+            }
         }
 
-        protected override void OnResize(EventArgs eventargs)
+        private void OnFadeTick(int deltaMs)
         {
-            base.OnResize(eventargs);
-            using (GraphicsPath path = Ui.RoundRect(ClientRectangle, 10))
-                Region = new Region(path);
+            if (fadeDirection < 0)
+            {
+                alpha -= deltaMs / 70F;
+                if (alpha <= 0F)
+                {
+                    alpha = 0F;
+                    if (pendingText != null) message = pendingText;
+                    pendingText = null;
+                    fadeDirection = 1;
+                }
+            }
+            else
+            {
+                alpha += deltaMs / 125F;
+                if (alpha >= 1F)
+                {
+                    alpha = 1F;
+                    fadeDirection = 1;
+                    AnimationClock.Shared.Unregister(this);
+                }
+            }
+            Invalidate();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent)
+        {
+            Color outer = Parent != null ? Ui.EffectiveBackColor(Parent) : Palette.Card;
+            if (outer.A < 255) outer = Palette.Card;
+            using (SolidBrush brush = new SolidBrush(outer))
+                pevent.Graphics.FillRectangle(brush, ClientRectangle);
+            Color fill = Palette.Blend(outer, TargetFill(), alpha);
+            DrawKit.FillRound(pevent.Graphics, new Rectangle(0, 0, Width - 1, Height - 1), 10, fill);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle border = ClientRectangle;
-            border.Width -= 1;
-            border.Height -= 1;
-            using (GraphicsPath path = Ui.RoundRect(border, 10))
-            using (Pen pen = new Pen(lineColor))
+            Color outer = Parent != null ? Ui.EffectiveBackColor(Parent) : Palette.Card;
+            if (outer.A < 255) outer = Palette.Card;
+            Color fill = Palette.Blend(outer, TargetFill(), alpha);
+            Color lineColor = Palette.Blend(fill, TargetLineColor(), alpha);
+            Rectangle border = new Rectangle(0, 0, Width - 1, Height - 1);
+            DrawKit.StrokeRound(e.Graphics, border, 10, lineColor, 1F);
+
+            Color iconColor = Palette.Blend(fill, TargetTextColor(), alpha);
+            string glyph = kind == NoticeKind.Warning ? "warn" : (kind == NoticeKind.Error ? "cross" : "info");
+            DrawKit.DrawGlyph(e.Graphics, glyph, new RectangleF(11F, (Height - 14F) * 0.5f, 14F, 14F), iconColor, 1.4F);
+
+            Rectangle textRect = new Rectangle(32, 0, Math.Max(20, Width - 46), Height);
+            Color textColor = Palette.Blend(fill, TargetTextColor(), alpha);
+            TextRenderer.DrawText(e.Graphics, message, Font, textRect, textColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        }
+    }
+
+
+    internal static class IconCache
+    {
+        private static readonly Dictionary<string, Image> cache = new Dictionary<string, Image>(StringComparer.OrdinalIgnoreCase);
+        private static readonly object sync = new object();
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SHGetFileInfo(string pszPath, uint dwFileAttributes,
+            ref SHFILEINFO psfi, uint cbFileInfo, uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct SHFILEINFO
+        {
+            public IntPtr hIcon;
+            public int iIcon;
+            public uint dwAttributes;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szDisplayName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
+        }
+
+        private const uint SHGFI_ICON = 0x100;
+        private const uint SHGFI_LARGEICON = 0x0;
+        private const uint SHGFI_USEFILEATTRIBUTES = 0x10;
+        private const uint FILE_ATTRIBUTE_NORMAL = 0x80;
+
+        public static Image ForFile(string exePath)
+        {
+            return GetCached(exePath, false);
+        }
+
+        public static Image ForFileName(string fileName)
+        {
+            if (string.IsNullOrEmpty(fileName)) return null;
+            return GetCached("attr:" + fileName.ToLowerInvariant(), true, fileName);
+        }
+
+        private static Image GetCached(string key, bool useAttr, string lookupName = null)
+        {
+            string path = lookupName ?? key;
+            if (string.IsNullOrEmpty(path)) return null;
+            lock (sync)
             {
-                if (dashed) pen.DashStyle = DashStyle.Dash;
-                e.Graphics.DrawPath(pen, path);
+                Image found;
+                if (cache.TryGetValue(key, out found)) return found;
+                Image icon = LoadLargeIcon(path, useAttr);
+                cache[key] = icon;
+                return icon;
+            }
+        }
+
+        private static Image LoadLargeIcon(string path, bool useAttr)
+        {
+            try
+            {
+                SHFILEINFO info = new SHFILEINFO();
+                uint flags = SHGFI_ICON | SHGFI_LARGEICON | (useAttr ? SHGFI_USEFILEATTRIBUTES : 0u);
+                IntPtr result = SHGetFileInfo(path, FILE_ATTRIBUTE_NORMAL, ref info,
+                    (uint)Marshal.SizeOf(typeof(SHFILEINFO)), flags);
+                if (result != IntPtr.Zero && info.hIcon != IntPtr.Zero)
+                {
+                    try
+                    {
+                        using (Icon ico = Icon.FromHandle(info.hIcon))
+                            return new Bitmap(ico.ToBitmap(), new Size(32, 32));
+                    }
+                    finally { DestroyIcon(info.hIcon); }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static void Clear()
+        {
+            lock (sync)
+            {
+                foreach (KeyValuePair<string, Image> pair in cache)
+                    if (pair.Value != null) pair.Value.Dispose();
+                cache.Clear();
             }
         }
     }
 
     internal static class Ui
     {
-        public static readonly Color Canvas = Color.FromArgb(234, 238, 246);
-        public static readonly Color Card = Color.White;
-        public static readonly Color Soft = Color.FromArgb(247, 249, 253);
-        public static readonly Color Line = Color.FromArgb(221, 227, 238);
-        public static readonly Color LineStrong = Color.FromArgb(202, 211, 226);
-        public static readonly Color Text = Color.FromArgb(23, 32, 51);
-        public static readonly Color Muted = Color.FromArgb(108, 119, 139);
-        public static readonly Color Subtle = Color.FromArgb(151, 162, 179);
-        public static readonly Color Accent = Color.FromArgb(56, 103, 244);
-        public static readonly Color AccentDark = Color.FromArgb(42, 79, 207);
-        public static readonly Color AccentSoft = Color.FromArgb(236, 241, 255);
-        public static readonly Color AccentLine = Color.FromArgb(185, 202, 253);
-        public static readonly Color Success = Color.FromArgb(22, 131, 91);
-        public static readonly Color Error = Color.FromArgb(190, 52, 64);
-        public static readonly Color Warning = Color.FromArgb(138, 90, 10);
-        public static readonly Color WarningBg = Color.FromArgb(255, 248, 232);
-        public static readonly Color WarningLine = Color.FromArgb(240, 212, 154);
-
-        public static GraphicsPath RoundRect(Rectangle bounds, int radius)
-        {
-            int diameter = radius * 2;
-            GraphicsPath path = new GraphicsPath();
-            if (bounds.Width < diameter || bounds.Height < diameter)
-            {
-                path.AddRectangle(bounds);
-                return path;
-            }
-            path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
-            path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
-            path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
-            path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
         public static Font Font(float size, FontStyle style = FontStyle.Regular)
         {
             return new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Point);
+        }
+
+        public static Font DigitFont(float size)
+        {
+            return new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Point);
         }
 
         public static Label Label(string text, float size, Color color,
@@ -702,7 +1925,242 @@ namespace WindowResizer
                 BackColor = Color.Transparent
             };
         }
+
+        public static Color EffectiveBackColor(Control control)
+        {
+            Control current = control;
+            while (current != null)
+            {
+                Color c = current.BackColor;
+                if (c.A == 255 && c != Color.Transparent) return c;
+                current = current.Parent;
+            }
+            return Palette.Card;
+        }
     }
+
+    internal sealed class PresetButton : Control
+    {
+        private readonly Size size;
+        private bool active;
+        private bool hovered;
+        private bool pressed;
+        private float activeAmount;
+        private float hoverAmount;
+        private float pressAmount;
+
+        public PresetButton(Size size)
+        {
+            this.size = size;
+            Text = size.Width + "×" + size.Height;
+            Tag = size;
+            Font = Ui.Font(9F);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
+            TabStop = true;
+            Cursor = Cursors.Hand;
+            AccessibleRole = AccessibleRole.PushButton;
+        }
+
+#if SELF_TEST
+        public void TriggerClickForTest() { if (Enabled) OnClick(EventArgs.Empty); }
+#endif
+
+        public bool Active
+        {
+            get { return active; }
+            set
+            {
+                if (active == value) return;
+                active = value;
+                StartPresetAnimation();
+                Invalidate();
+            }
+        }
+
+        private void StartPresetAnimation()
+        {
+            if (!MotionSettings.AnimationsEnabled() || !Visible || !Enabled)
+            {
+                hoverAmount = hovered && Enabled ? 1F : 0F;
+                pressAmount = pressed && Enabled ? 1F : 0F;
+                activeAmount = active ? 1F : 0F;
+                AnimationClock.Shared.Unregister(this);
+                Invalidate();
+                return;
+            }
+            AnimationClock.Shared.Register(this, OnPresetTick);
+        }
+
+        private void OnPresetTick(int deltaMs)
+        {
+            float targetHover = hovered && Enabled ? 1F : 0F;
+            float targetPress = pressed && Enabled ? 1F : 0F;
+            float targetActive = active ? 1F : 0F;
+            hoverAmount = MotionMath.Advance(hoverAmount, targetHover, deltaMs, 140);
+            pressAmount = MotionMath.Advance(pressAmount, targetPress, deltaMs, 110);
+            activeAmount = MotionMath.Advance(activeAmount, targetActive, deltaMs, 150);
+            if (!MotionMath.IsRunning(hoverAmount, targetHover) &&
+                !MotionMath.IsRunning(pressAmount, targetPress) &&
+                !MotionMath.IsRunning(activeAmount, targetActive))
+            {
+                hoverAmount = targetHover;
+                pressAmount = targetPress;
+                activeAmount = targetActive;
+                AnimationClock.Shared.Unregister(this);
+            }
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            hovered = true;
+            StartPresetAnimation();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hovered = false;
+            pressed = false;
+            StartPresetAnimation();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left && Enabled)
+            {
+                Focus();
+                pressed = true;
+                StartPresetAnimation();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            bool wasPressed = pressed;
+            pressed = false;
+            if (wasPressed && Enabled && ClientRectangle.Contains(e.Location))
+                OnClick(EventArgs.Empty);
+            StartPresetAnimation();
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if ((e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) && Enabled)
+            {
+                pressed = true;
+                StartPresetAnimation();
+                e.Handled = true;
+            }
+        }
+
+        protected override void OnKeyUp(KeyEventArgs e)
+        {
+            base.OnKeyUp(e);
+            if ((e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) && pressed && Enabled)
+            {
+                pressed = false;
+                OnClick(EventArgs.Empty);
+                StartPresetAnimation();
+                e.Handled = true;
+            }
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            return keyData == Keys.Space || base.IsInputKey(keyData);
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            if (!Enabled) { hovered = false; pressed = false; }
+            StartPresetAnimation();
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            Invalidate();
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            pressed = false;
+            StartPresetAnimation();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent)
+        {
+            Color outer = Parent != null ? Ui.EffectiveBackColor(Parent) : Palette.Card;
+            using (SolidBrush brush = new SolidBrush(outer))
+                pevent.Graphics.FillRectangle(brush, ClientRectangle);
+            Rectangle inner = new Rectangle(0, 0, Width - 1, Height - 1);
+
+            Color idleBg = Enabled ? Palette.Soft : Palette.DisabledBg;
+            Color hoverBg = Enabled ? Palette.SoftHover : Palette.DisabledBg;
+            Color bg = Palette.Blend(idleBg, hoverBg, hoverAmount);
+            bg = Palette.Blend(bg, Palette.AccentSoft, activeAmount);
+
+            Color idleBorder = Enabled ? Palette.Line : Palette.Line;
+            Color border = Palette.Blend(idleBorder, Palette.AccentBorder, activeAmount);
+            DrawKit.FillRound(pevent.Graphics, inner, 8, bg);
+            DrawKit.StrokeRound(pevent.Graphics, inner, 8, border, 1F);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (pressAmount > 0.05F)
+            {
+                Rectangle inner = new Rectangle(0, 0, Width - 1, Height - 1);
+                Color pressTint = active
+                    ? Color.FromArgb((int)(36 * pressAmount), Palette.Accent)
+                    : Color.FromArgb((int)(22 * pressAmount), Palette.Text);
+                DrawKit.FillRound(e.Graphics, inner, 8, pressTint);
+            }
+            if (Focused && ShowFocusCues)
+                DrawKit.StrokeRound(e.Graphics, new Rectangle(0, 0, Width - 1, Height - 1), 8, Palette.FocusRing, 1.4F);
+
+            Color fg = !Enabled ? Palette.DisabledText : Palette.Blend(Palette.Text, Palette.Accent, activeAmount);
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        }
+    }
+
+    internal sealed class StatusDot : Control
+    {
+        private Color dotColor = Palette.Success;
+
+        public StatusDot()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Size = new Size(14, 22);
+            Margin = new Padding(0, 0, 8, 0);
+        }
+
+        public Color DotColor
+        {
+            get { return dotColor; }
+            set { if (dotColor != value) { dotColor = value; Invalidate(); } }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            DrawKit.FillCircle(e.Graphics, Width * 0.5F, Height * 0.5F, 3.6F, dotColor);
+        }
+    }
+
     internal sealed class MainForm : Form
     {
         private static readonly Size[] Presets43 =
@@ -715,66 +2173,155 @@ namespace WindowResizer
         };
 
         private readonly ListBox windowList = new ListBox();
-        private readonly PillLabel countLabel = new PillLabel("0 个窗口", 8.5F, Ui.Muted, Ui.Soft, Ui.Line);
-        private readonly PillLabel currentSizeLabel = new PillLabel("未选择", 8.5F, Ui.Muted, Ui.Soft, Ui.Line);
+        private readonly PillLabel countLabel = new PillLabel("0 个窗口", 9F, Palette.Secondary, Palette.Soft, Palette.Line);
+        private readonly PillLabel currentSizeLabel = new PillLabel("未选择", 9F, Palette.Secondary, Palette.Soft, Palette.Line);
         private readonly TextBox widthInput = MakeSizeInput("1280");
         private readonly TextBox heightInput = MakeSizeInput("720");
         private readonly SwitchCheck centerCheck = new SwitchCheck();
-        private readonly Label centerHelp = Ui.Label("", 9F, Ui.Muted);
-        private readonly Button updateButton = LinkButton("⟳ 检查更新");
-        private bool checkingUpdate;
-        private readonly Button applyButton = new Button();
-        private readonly Button centerButton = new Button();
-        private readonly Label statusText = Ui.Label("请选择一个窗口开始", 9F, Ui.Muted);
-        private readonly Label statusDot = Ui.Label("●", 9F, Ui.Success);
-        private readonly NoticePanel warningPanel = new NoticePanel("△", true);
-        private readonly NoticePanel hintPanel = new NoticePanel("", false);
-        private readonly List<Button> presetButtons = new List<Button>();
-        private RowStyle warningRowStyle;
+        private readonly Label centerHelp = Ui.Label("", 9F, Palette.Muted);
+        private readonly ActionButton updateButton = new ActionButton(ButtonVisualKind.Quiet, "检查更新");
+        private readonly ActionButton refreshButton = new ActionButton(ButtonVisualKind.Quiet, "刷新列表");
+        private readonly ActionButton applyButton = new ActionButton(ButtonVisualKind.Primary, "应用分辨率");
+        private readonly ActionButton centerButton = new ActionButton(ButtonVisualKind.Secondary, "仅居中");
+        private readonly Label statusText = Ui.Label("请选择一个窗口开始", 9.5F, Palette.Muted);
+        private readonly StatusDot statusDot = new StatusDot();
+        private readonly NoticePanel noticePanel = new NoticePanel();
+        private readonly List<PresetButton> presetButtons = new List<PresetButton>();
+        private readonly List<Font> ownedFonts = new List<Font>();
+
+        // 列表行悬停与选中过渡状态（按行索引平滑插值）
+        private sealed class RowTone
+        {
+            public float Hover;
+            public float Select;
+        }
+        private readonly Dictionary<int, RowTone> rowTones = new Dictionary<int, RowTone>();
+        private int hoverRowIndex = -1;
+
         private IntPtr selectedHandle;
         private bool updatingInputs;
-        private readonly Font itemFont = Ui.Font(9.5F);
-        private readonly Font titleFont = Ui.Font(9.8F, FontStyle.Bold);
-        private readonly Font iconFont = Ui.Font(9F, FontStyle.Bold);
-        private readonly Font subtitleFont = Ui.Font(8.5F);
+        private bool checkingUpdate;
+        // 动作反馈消息：仅由点击/选择/动作结果写入；用户重新输入或条件变化时清除成功类旧消息。
+        private string actionMessage = "";
+        private bool actionIsError;
+
+        private Font titleFont = Ui.Font(14F, FontStyle.Bold);
+        private Font cardTitleFont = Ui.Font(10.5F, FontStyle.Bold);
+        private Font sectionTitleFont = Ui.Font(10F, FontStyle.Bold);
+        private Font bodyFont = Ui.Font(9.5F);
+        private Font bodyBoldFont = Ui.Font(9.5F, FontStyle.Bold);
+        private Font helperFont = Ui.Font(8.8F);
+        private Font ratioFont = Ui.Font(9F);
+        private Font itemTitleFont = Ui.Font(9.8F);
+        private Font itemSubFont = Ui.Font(8.8F);
+        private Font itemPillFont = Ui.Font(8.8F);
+        private Font iconFallbackFont = Ui.Font(10F, FontStyle.Bold);
 
         internal MainForm()
         {
             Text = "窗口分辨率助手";
-            ClientSize = new Size(1040, 664);
+            ClientSize = new Size(1040, 676);
             MinimumSize = new Size(920, 640);
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Ui.Canvas;
-            Font = Ui.Font(9.5F);
+            BackColor = Palette.Canvas;
+            Font = bodyFont;
             AutoScaleMode = AutoScaleMode.Dpi;
+            DoubleBuffered = true;
+            KeyPreview = true;
+            MaximizeBox = true;
+            MinimizeBox = true;
+            ownedFonts.Add(titleFont);
+            ownedFonts.Add(cardTitleFont);
+            ownedFonts.Add(sectionTitleFont);
+            ownedFonts.Add(bodyFont);
+            ownedFonts.Add(bodyBoldFont);
+            ownedFonts.Add(helperFont);
+            ownedFonts.Add(ratioFont);
+            ownedFonts.Add(itemTitleFont);
+            ownedFonts.Add(itemSubFont);
+            ownedFonts.Add(itemPillFont);
+            ownedFonts.Add(iconFallbackFont);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             TableLayoutPanel root = new TableLayoutPanel();
             root.Dock = DockStyle.Fill;
-            root.BackColor = Ui.Canvas;
+            root.BackColor = Palette.Canvas;
             root.ColumnCount = 1;
             root.RowCount = 3;
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
+            root.Margin = new Padding(0);
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
             Controls.Add(root);
 
             root.Controls.Add(BuildAppBar(), 0, 0);
             root.Controls.Add(BuildBody(), 0, 1);
             root.Controls.Add(BuildFooter(), 0, 2);
 
-            centerCheck.CheckedChanged += delegate { UpdateState(); };
-            widthInput.TextChanged += delegate { UpdateState(); };
-            heightInput.TextChanged += delegate { UpdateState(); };
+            centerCheck.CheckedChanged += delegate
+            {
+                // 手动拨动开关时清掉“已填入 1920×1080”之类的瞬时提示，换成当前目标说明
+                actionMessage = "";
+                actionIsError = false;
+                ApplyResolvedState();
+            };
+            widthInput.TextChanged += delegate { OnInputTextChanged(); };
+            heightInput.TextChanged += delegate { OnInputTextChanged(); };
+            KeyEventHandler enterToApply = delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    if (applyButton.Enabled) ApplyResolution();
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+            };
+            widthInput.KeyDown += enterToApply;
+            heightInput.KeyDown += enterToApply;
             windowList.SelectedIndexChanged += delegate { OnSelectionChanged(); };
-            windowList.DoubleClick += delegate { CenterOnly(); };
+            windowList.DoubleClick += delegate
+            {
+                int idx = windowList.IndexFromPoint(windowList.PointToClient(Cursor.Position));
+                if (idx >= 0 && idx < windowList.Items.Count) CenterOnly();
+            };
+            windowList.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                int idx = windowList.IndexFromPoint(e.Location);
+                if (idx == hoverRowIndex) return;
+                hoverRowIndex = idx;
+                KickListAnimation();
+            };
+            windowList.MouseLeave += delegate
+            {
+                if (hoverRowIndex == -1) return;
+                hoverRowIndex = -1;
+                KickListAnimation();
+            };
+            windowList.Resize += delegate { windowList.Invalidate(true); };
+
             applyButton.Click += delegate { ApplyResolution(); };
             centerButton.Click += delegate { CenterOnly(); };
-            Shown += delegate { RefreshWindows(true); };
-            FormClosing += delegate { checkingUpdate = false; };
-            AcceptButton = applyButton;
+            applyButton.IsDefault = true;
+            Shown += delegate
+            {
+                centerCheck.SyncImmediate();
+                RefreshWindows(true);
+            };
+            FormClosing += delegate
+            {
+                checkingUpdate = false;
+                AnimationClock.Shared.Unregister(this);
+                AnimationClock.Shared.Unregister(windowList);
+            };
+            FormClosed += delegate
+            {
+                foreach (Font f in ownedFonts) f.Dispose();
+                IconCache.Clear();
+            };
             SetSelected(false);
         }
+
+
 
         private static TextBox MakeSizeInput(string text)
         {
@@ -783,38 +2330,44 @@ namespace WindowResizer
             input.Text = text;
             input.BorderStyle = BorderStyle.None;
             input.TextAlign = HorizontalAlignment.Right;
-            input.Font = Ui.Font(17F, FontStyle.Bold);
-            input.ForeColor = Ui.Text;
+            input.Font = Ui.DigitFont(20F);
+            input.ForeColor = Palette.Text;
             input.BackColor = Color.White;
             input.Margin = new Padding(0);
+            input.ShortcutsEnabled = true;
+            input.AccessibleName = text == "1280" ? "宽度" : "高度";
             return input;
         }
 
         private static void FitPill(PillLabel pill, string text)
         {
             pill.Text = text;
-            pill.Size = new Size(TextRenderer.MeasureText(text, pill.Font).Width + 20, 22);
+            int w = TextRenderer.MeasureText(text, pill.Font,
+                new Size(2000, 100), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
+            pill.Size = new Size(Math.Max(54, w + 22), 24);
         }
 
         private Control BuildAppBar()
         {
             Panel bar = new Panel();
             bar.Dock = DockStyle.Fill;
-            bar.BackColor = Ui.Card;
+            bar.BackColor = Palette.Card;
+            bar.Margin = new Padding(0);
             bar.Paint += delegate(object sender, PaintEventArgs e)
             {
-                using (Pen pen = new Pen(Ui.Line))
+                using (Pen pen = new Pen(Palette.Line))
                     e.Graphics.DrawLine(pen, 0, bar.Height - 1, bar.Width, bar.Height - 1);
             };
 
             TableLayoutPanel layout = new TableLayoutPanel();
             layout.Dock = DockStyle.Fill;
             layout.BackColor = Color.Transparent;
-            layout.Padding = new Padding(18, 0, 18, 0);
+            layout.Padding = new Padding(20, 0, 16, 0);
+            layout.Margin = new Padding(0);
             layout.ColumnCount = 6;
             layout.RowCount = 1;
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 41));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 42));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -825,7 +2378,7 @@ namespace WindowResizer
             icon.Size = new Size(30, 30);
             icon.SizeMode = PictureBoxSizeMode.Zoom;
             icon.Anchor = AnchorStyles.Left;
-            icon.Margin = new Padding(0, 0, 11, 0);
+            icon.Margin = new Padding(0, 0, 12, 0);
             try
             {
                 using (Icon appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
@@ -833,28 +2386,37 @@ namespace WindowResizer
             }
             catch { }
 
-            Label title = Ui.Label("窗口分辨率助手", 14.5F, Ui.Text, FontStyle.Bold);
+            Label title = new Label();
+            title.Text = "窗口分辨率助手";
+            title.Font = titleFont;
+            title.ForeColor = Palette.Text;
+            title.AutoSize = true;
             title.Anchor = AnchorStyles.Left;
-            title.Margin = new Padding(0, 0, 10, 0);
+            title.Margin = new Padding(0, 0, 12, 0);
+            title.BackColor = Color.Transparent;
 
-            PillLabel version = new PillLabel("v" + UpdateCheck.CurrentVersion, 8.5F, Ui.Muted, Ui.Soft, Ui.Line);
-            version.Size = new Size(56, 22);
+            PillLabel version = new PillLabel("v" + UpdateCheck.CurrentVersion, 8.8F, Palette.Muted, Palette.Soft, Palette.Line);
+            FitPill(version, "v" + UpdateCheck.CurrentVersion);
             version.Anchor = AnchorStyles.Left;
 
             updateButton.Anchor = AnchorStyles.Right;
+            updateButton.Glyph = "download";
+            updateButton.Size = new Size(126, 32);
             updateButton.Margin = new Padding(0, 0, 8, 0);
             updateButton.Click += delegate { CheckForUpdate(); };
 
-            Button refresh = LinkButton("↻ 刷新列表");
-            refresh.Anchor = AnchorStyles.Right;
-            refresh.Margin = new Padding(0);
-            refresh.Click += delegate { RefreshWindows(true); };
+            refreshButton.Anchor = AnchorStyles.Right;
+            refreshButton.Glyph = "refresh";
+            refreshButton.Size = new Size(122, 32);
+            refreshButton.Margin = new Padding(0);
+            refreshButton.AccessibleName = "刷新";
+            refreshButton.Click += delegate { RefreshWindows(true); };
 
             layout.Controls.Add(icon, 0, 0);
             layout.Controls.Add(title, 1, 0);
             layout.Controls.Add(version, 2, 0);
             layout.Controls.Add(updateButton, 4, 0);
-            layout.Controls.Add(refresh, 5, 0);
+            layout.Controls.Add(refreshButton, 5, 0);
             bar.Controls.Add(layout);
             return bar;
         }
@@ -863,25 +2425,27 @@ namespace WindowResizer
         {
             TableLayoutPanel body = new TableLayoutPanel();
             body.Dock = DockStyle.Fill;
-            body.BackColor = Color.Transparent;
-            body.Padding = new Padding(16, 14, 16, 14);
-            body.ColumnCount = 2;
+            body.BackColor = Palette.Canvas;
+            body.Margin = new Padding(0);
+            body.Padding = new Padding(20, 18, 20, 16);
+            body.ColumnCount = 3;
             body.RowCount = 1;
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 414));
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 428));
             body.Controls.Add(BuildWindowCard(), 0, 0);
-            body.Controls.Add(BuildSettingsCard(), 1, 0);
+            body.Controls.Add(BuildSettingsCard(), 2, 0);
             return body;
         }
 
-        private static Control BuildCardHead(string titleText, PillLabel pill)
+        private static Control BuildCardHead(string titleText, PillLabel pill, Font headingFont)
         {
             TableLayoutPanel header = new TableLayoutPanel();
             header.Dock = DockStyle.Fill;
-            header.BackColor = Color.Transparent;
+            header.BackColor = Palette.Card;
             header.Margin = new Padding(0);
-            header.Padding = new Padding(14, 0, 14, 0);
+            header.Padding = new Padding(6, 0, 4, 0);
             header.ColumnCount = 3;
             header.RowCount = 1;
             header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -890,13 +2454,15 @@ namespace WindowResizer
             header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             header.Paint += delegate(object sender, PaintEventArgs e)
             {
-                using (Pen pen = new Pen(Ui.Line))
-                    e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1);
+                int y = header.Height - 1;
+                using (Pen pen = new Pen(Palette.Line))
+                    e.Graphics.DrawLine(pen, 0, y, header.Width, y);
             };
 
-            Label title = Ui.Label(titleText, 10.5F, Ui.Text, FontStyle.Bold);
+            Label title = Ui.Label(titleText, 10.5F, Palette.Text, FontStyle.Bold);
+            title.Font = headingFont;
             title.Anchor = AnchorStyles.Left;
-            title.Margin = new Padding(0);
+            title.Margin = new Padding(0, 0, 0, 0);
             pill.Anchor = AnchorStyles.Right;
             pill.Margin = new Padding(0);
             header.Controls.Add(title, 0, 0);
@@ -908,83 +2474,103 @@ namespace WindowResizer
         {
             CardPanel card = new CardPanel();
             card.Dock = DockStyle.Fill;
-            card.Margin = new Padding(0, 0, 7, 0);
+            card.Margin = new Padding(0);
 
             TableLayoutPanel shell = new TableLayoutPanel();
             shell.Dock = DockStyle.Fill;
-            shell.BackColor = Color.Transparent;
+            shell.BackColor = Palette.Card;
             shell.ColumnCount = 1;
             shell.RowCount = 3;
-            shell.Padding = new Padding(1, 0, 1, 1);
-            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            shell.Margin = new Padding(0);
+            shell.Padding = new Padding(0, 0, 0, 0);
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
 
             windowList.Dock = DockStyle.Fill;
             windowList.BorderStyle = BorderStyle.None;
-            windowList.BackColor = Ui.Card;
-            windowList.ForeColor = Ui.Text;
-            windowList.Font = itemFont;
+            windowList.BackColor = Palette.Card;
+            windowList.ForeColor = Palette.Text;
+            windowList.Font = bodyFont;
             windowList.DrawMode = DrawMode.OwnerDrawFixed;
-            windowList.ItemHeight = 54;
+            windowList.ItemHeight = ScaleRowHeight();
             windowList.IntegralHeight = false;
+            windowList.SelectionMode = SelectionMode.One;
             windowList.Margin = new Padding(0);
-            windowList.Padding = new Padding(7, 2, 7, 2);
+            windowList.Padding = new Padding(8, 6, 8, 6);
             windowList.Cursor = Cursors.Hand;
+            windowList.TabStop = true;
             windowList.DrawItem += DrawWindowItem;
+            windowList.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter && windowList.SelectedIndex >= 0)
+                {
+                    CenterOnly();
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+            };
 
             Panel noteRow = new Panel();
             noteRow.Dock = DockStyle.Fill;
-            noteRow.BackColor = Ui.Card;
+            noteRow.BackColor = Palette.Card;
             noteRow.Margin = new Padding(0);
             noteRow.Paint += delegate(object sender, PaintEventArgs e)
             {
-                using (Pen pen = new Pen(Ui.Line))
+                using (Pen pen = new Pen(Palette.Line))
                     e.Graphics.DrawLine(pen, 0, 0, noteRow.Width, 0);
             };
-            Label note = Ui.Label("仅显示当前可见且有标题的普通窗口", 8.5F, Ui.Subtle);
+            Label note = Ui.Label("仅显示可见且有标题的普通窗口 · 单击选择，双击居中", 8.8F, Palette.Muted);
             note.AutoSize = false;
             note.Dock = DockStyle.Fill;
             note.TextAlign = ContentAlignment.MiddleLeft;
-            note.Padding = new Padding(14, 0, 8, 0);
+            note.Padding = new Padding(6, 0, 6, 0);
             noteRow.Controls.Add(note);
 
-            shell.Controls.Add(BuildCardHead("窗口", countLabel), 0, 0);
+            shell.Controls.Add(BuildCardHead("窗口", countLabel, cardTitleFont), 0, 0);
             shell.Controls.Add(windowList, 0, 1);
             shell.Controls.Add(noteRow, 0, 2);
             card.Controls.Add(shell);
             return card;
         }
+
+        private int ScaleRowHeight()
+        {
+            int dpi = 96;
+            try { dpi = DeviceDpi; } catch { }
+            return (int)Math.Round(60F * dpi / 96F);
+        }
+
         private Control BuildSettingsCard()
         {
             CardPanel card = new CardPanel();
             card.Dock = DockStyle.Fill;
-            card.Margin = new Padding(7, 0, 0, 0);
+            card.Margin = new Padding(0);
 
             TableLayoutPanel shell = new TableLayoutPanel();
             shell.Dock = DockStyle.Fill;
-            shell.BackColor = Color.Transparent;
+            shell.BackColor = Palette.Card;
             shell.ColumnCount = 1;
             shell.RowCount = 2;
-            shell.Padding = new Padding(1, 0, 1, 1);
-            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            shell.Margin = new Padding(0);
+            shell.Padding = new Padding(0, 0, 0, 0);
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             TableLayoutPanel form = new TableLayoutPanel();
             form.Dock = DockStyle.Fill;
-            form.BackColor = Color.Transparent;
+            form.BackColor = Palette.Card;
             form.Margin = new Padding(0);
-            form.Padding = new Padding(14, 14, 14, 14);
+            form.Padding = new Padding(6, 14, 6, 12);
             form.ColumnCount = 1;
             form.RowCount = 8;
-            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
-            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
+            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
             form.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
-            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
-            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
-            warningRowStyle = new RowStyle(SizeType.Absolute, 0);
-            form.RowStyles.Add(warningRowStyle);
+            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
+            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
             form.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             form.Controls.Add(BuildSizeInputs(), 0, 0);
@@ -994,19 +2580,13 @@ namespace WindowResizer
             form.Controls.Add(BuildDivider(), 0, 4);
             form.Controls.Add(BuildCenterOption(), 0, 5);
 
-            warningPanel.Dock = DockStyle.Fill;
-            warningPanel.Margin = new Padding(0, 10, 0, 0);
-            warningPanel.Visible = false;
-            form.Controls.Add(warningPanel, 0, 6);
+            // 提示位紧跟居中开关，预留固定 44px 高度：只原地淡入切换颜色与文字，绝不推动上方控件。
+            noticePanel.Dock = DockStyle.Fill;
+            noticePanel.Height = 44;
+            noticePanel.Margin = new Padding(0, 10, 0, 0);
+            form.Controls.Add(noticePanel, 0, 6);
 
-            hintPanel.Dock = DockStyle.Top;
-            hintPanel.Height = 36;
-            hintPanel.Margin = new Padding(0, 10, 0, 0);
-            hintPanel.Message = "先在左侧选择一个窗口，再设置尺寸。";
-            hintPanel.Visible = false;
-            form.Controls.Add(hintPanel, 0, 7);
-
-            shell.Controls.Add(BuildCardHead("目标尺寸", currentSizeLabel), 0, 0);
+            shell.Controls.Add(BuildCardHead("目标尺寸", currentSizeLabel, cardTitleFont), 0, 0);
             shell.Controls.Add(form, 0, 1);
             card.Controls.Add(shell);
             return card;
@@ -1022,18 +2602,22 @@ namespace WindowResizer
             row.RowCount = 1;
             row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 22));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 24));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            row.Controls.Add(new FieldPanel("宽度", "px", widthInput), 0, 0);
-            Label times = Ui.Label("×", 11F, Ui.Subtle);
+            FieldPanel left = new FieldPanel("宽度", "px", widthInput);
+            FieldPanel right = new FieldPanel("高度", "px", heightInput);
+            left.Margin = new Padding(0, 0, 0, 4);
+            right.Margin = new Padding(0, 0, 0, 4);
+            row.Controls.Add(left, 0, 0);
+            Label times = Ui.Label("×", 11F, Palette.Muted);
             times.Anchor = AnchorStyles.None;
             times.Margin = new Padding(0);
             row.Controls.Add(times, 1, 0);
-            row.Controls.Add(new FieldPanel("高度", "px", heightInput), 2, 0);
+            row.Controls.Add(right, 2, 0);
             return row;
         }
 
-        private static Control BuildPresetHead()
+        private Control BuildPresetHead()
         {
             TableLayoutPanel head = new TableLayoutPanel();
             head.Dock = DockStyle.Fill;
@@ -1044,12 +2628,14 @@ namespace WindowResizer
             head.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             head.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             head.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            Label title = Ui.Label("快捷预设", 9.8F, Ui.Text, FontStyle.Bold);
-            title.Anchor = AnchorStyles.Left;
-            title.Margin = new Padding(0, 0, 8, 0);
-            Label help = Ui.Label("只填入输入框，不立即应用", 8.5F, Ui.Subtle);
-            help.Anchor = AnchorStyles.Left;
-            help.Margin = new Padding(0);
+            Label title = Ui.Label("快捷预设", 10F, Palette.Text, FontStyle.Bold);
+            title.Font = sectionTitleFont;
+            title.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
+            title.Margin = new Padding(0, 0, 10, 6);
+            Label help = Ui.Label("只填入数值，不立即应用", 8.8F, Palette.Muted);
+            help.Font = helperFont;
+            help.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
+            help.Margin = new Padding(0, 0, 0, 6);
             head.Controls.Add(title, 0, 0);
             head.Controls.Add(help, 1, 0);
             return head;
@@ -1064,60 +2650,57 @@ namespace WindowResizer
             row.ColumnCount = 4;
             row.RowCount = 1;
             row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 40));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34F));
 
-            Label label = Ui.Label(caption, 8.8F, Ui.Muted);
+            Label label = Ui.Label(caption, 9F, Palette.Muted);
+            label.Font = ratioFont;
             label.Anchor = AnchorStyles.Left;
             label.Margin = new Padding(0);
             row.Controls.Add(label, 0, 0);
             for (int i = 0; i < sizes.Length; i++)
             {
-                Button chip = MakeChip(sizes[i]);
+                PresetButton chip = new PresetButton(sizes[i]);
+                chip.Dock = DockStyle.Fill;
+                chip.Margin = new Padding(i == 0 ? 0 : 6, 1, i == 2 ? 0 : 2, 3);
+                chip.AccessibleName = chip.Text;
                 presetButtons.Add(chip);
+                Size captured = sizes[i];
+                chip.Click += delegate
+                {
+                    updatingInputs = true;
+                    widthInput.Text = captured.Width.ToString();
+                    heightInput.Text = captured.Height.ToString();
+                    updatingInputs = false;
+                    SetStatus("已填入 " + captured.Width + " × " + captured.Height + "，点击应用生效", false);
+                    ApplyResolvedState();
+                };
                 row.Controls.Add(chip, i + 1, 0);
             }
             return row;
         }
 
-        private Button MakeChip(Size size)
-        {
-            Button chip = new Button();
-            chip.Text = size.Width + "×" + size.Height;
-            chip.Tag = size;
-            chip.Dock = DockStyle.Fill;
-            chip.Margin = new Padding(4, 0, 0, 0);
-            chip.FlatStyle = FlatStyle.Flat;
-            chip.FlatAppearance.BorderSize = 1;
-            chip.FlatAppearance.BorderColor = Ui.Line;
-            chip.FlatAppearance.MouseOverBackColor = Color.FromArgb(239, 243, 249);
-            chip.BackColor = Ui.Soft;
-            chip.ForeColor = Color.FromArgb(75, 86, 109);
-            chip.Font = Ui.Font(8.8F);
-            chip.Cursor = Cursors.Hand;
-            chip.Resize += delegate { chip.Region = new Region(Ui.RoundRect(chip.ClientRectangle, 8)); };
-            chip.Click += delegate
-            {
-                updatingInputs = true;
-                widthInput.Text = size.Width.ToString();
-                heightInput.Text = size.Height.ToString();
-                updatingInputs = false;
-                SetStatus("已填入 " + size.Width + " × " + size.Height + "，点击应用生效", false);
-                UpdateState();
-            };
-            return chip;
-        }
+
 
         private static Control BuildDivider()
         {
-            Panel divider = new Panel();
-            divider.Dock = DockStyle.Bottom;
-            divider.Height = 1;
-            divider.BackColor = Ui.Line;
-            divider.Margin = new Padding(0, 14, 0, 14);
-            return divider;
+            Panel holder = new Panel();
+            holder.Dock = DockStyle.Fill;
+            holder.BackColor = Palette.Card;
+            holder.Margin = new Padding(0);
+            Panel line = new Panel();
+            line.Height = 1;
+            line.BackColor = Palette.Line;
+            line.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            line.Width = 100;
+            line.Location = new Point(0, 15);
+            line.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+            holder.Resize += delegate { line.Width = holder.Width; };
+            holder.Controls.Add(line);
+            holder.Margin = new Padding(0);
+            return holder;
         }
 
         private Control BuildCenterOption()
@@ -1129,11 +2712,11 @@ namespace WindowResizer
             layout.ColumnCount = 2;
             layout.RowCount = 1;
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 52));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 58));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
             centerCheck.Anchor = AnchorStyles.Left;
-            centerCheck.Margin = new Padding(0);
+            centerCheck.Margin = new Padding(0, 1, 0, 0);
             layout.Controls.Add(centerCheck, 0, 0);
 
             TableLayoutPanel text = new TableLayoutPanel();
@@ -1142,70 +2725,86 @@ namespace WindowResizer
             text.Margin = new Padding(0);
             text.ColumnCount = 1;
             text.RowCount = 2;
-            text.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
+            text.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
             text.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-            Label title = Ui.Label("应用后居中到当前屏幕", 9.8F, Ui.Text, FontStyle.Bold);
+            Label title = Ui.Label("应用后居中到当前屏幕", 10F, Palette.Text, FontStyle.Bold);
+            title.Font = bodyBoldFont;
             title.Anchor = AnchorStyles.Left;
             title.Margin = new Padding(0);
             title.Cursor = Cursors.Hand;
-            title.Click += delegate
-            {
-                if (centerCheck.Enabled) centerCheck.Checked = !centerCheck.Checked;
-            };
 
             centerHelp.AutoSize = false;
             centerHelp.Dock = DockStyle.Fill;
-            centerHelp.TextAlign = ContentAlignment.MiddleLeft;
-            centerHelp.Margin = new Padding(0);
+            centerHelp.TextAlign = ContentAlignment.TopLeft;
+            centerHelp.Margin = new Padding(0, 2, 0, 0);
+            centerHelp.ForeColor = Palette.Muted;
+            centerHelp.Font = helperFont;
             centerHelp.Cursor = Cursors.Hand;
-            centerHelp.Click += delegate
+
+            EventHandler toggleByLabel = delegate
             {
                 if (centerCheck.Enabled) centerCheck.Checked = !centerCheck.Checked;
             };
+            title.Click += toggleByLabel;
+            centerHelp.Click += toggleByLabel;
+            text.Click += toggleByLabel;
+            layout.Click += toggleByLabel;
+            layout.Cursor = Cursors.Hand;
+            text.Cursor = Cursors.Hand;
+            title.MouseEnter += delegate { title.ForeColor = Palette.Accent; };
+            title.MouseLeave += delegate { title.ForeColor = Palette.Text; };
 
             text.Controls.Add(title, 0, 0);
             text.Controls.Add(centerHelp, 0, 1);
             layout.Controls.Add(text, 1, 0);
             return layout;
         }
+
         private Control BuildFooter()
         {
             Panel footer = new Panel();
             footer.Dock = DockStyle.Fill;
-            footer.BackColor = Color.FromArgb(251, 252, 255);
+            footer.BackColor = Palette.FooterBg;
+            footer.Margin = new Padding(0);
             footer.Paint += delegate(object sender, PaintEventArgs e)
             {
-                using (Pen pen = new Pen(Ui.Line))
+                using (Pen pen = new Pen(Palette.Line))
                     e.Graphics.DrawLine(pen, 0, 0, footer.Width, 0);
             };
 
             TableLayoutPanel layout = new TableLayoutPanel();
             layout.Dock = DockStyle.Fill;
             layout.BackColor = Color.Transparent;
-            layout.Padding = new Padding(18, 0, 18, 0);
+            layout.Margin = new Padding(0);
+            layout.Padding = new Padding(20, 0, 20, 0);
             layout.ColumnCount = 2;
             layout.RowCount = 1;
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 304));
-            footer.Controls.Add(layout);
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 344));
 
-            FlowLayoutPanel status = new FlowLayoutPanel();
+            TableLayoutPanel status = new TableLayoutPanel();
             status.Dock = DockStyle.Fill;
             status.BackColor = Color.Transparent;
-            status.FlowDirection = FlowDirection.LeftToRight;
-            status.WrapContents = false;
+            status.ColumnCount = 2;
+            status.RowCount = 1;
             status.Margin = new Padding(0);
-            status.Padding = new Padding(0, 21, 0, 0);
-            statusDot.Margin = new Padding(0, 3, 7, 0);
-            status.Controls.Add(statusDot);
+            status.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 22));
+            status.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            status.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            statusDot.Anchor = AnchorStyles.Left;
+            statusDot.Margin = new Padding(2, 0, 0, 0);
+            statusDot.Size = new Size(12, 22);
             statusText.AutoSize = false;
-            statusText.Height = 22;
-            statusText.Width = 470;
+            statusText.Dock = DockStyle.Fill;
             statusText.TextAlign = ContentAlignment.MiddleLeft;
             statusText.AutoEllipsis = true;
-            status.Controls.Add(statusText);
+            statusText.Font = bodyFont;
+            statusText.Margin = new Padding(0);
+            status.Controls.Add(statusDot, 0, 0);
+            status.Controls.Add(statusText, 1, 0);
             layout.Controls.Add(status, 0, 0);
 
             TableLayoutPanel actions = new TableLayoutPanel();
@@ -1213,68 +2812,21 @@ namespace WindowResizer
             actions.BackColor = Color.Transparent;
             actions.ColumnCount = 3;
             actions.RowCount = 1;
-            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
-            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 8));
-            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 114));
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 10));
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
+            actions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             actions.Margin = new Padding(0);
-            actions.Padding = new Padding(0, 13, 0, 0);
             centerButton.Text = "仅居中";
-            StyleButton(centerButton, false);
-            applyButton.Text = "应用分辨率";
-            StyleButton(applyButton, true);
             centerButton.Dock = DockStyle.Fill;
+            centerButton.Margin = new Padding(0, 14, 0, 14);
             applyButton.Dock = DockStyle.Fill;
-            centerButton.Margin = new Padding(0);
-            applyButton.Margin = new Padding(0);
+            applyButton.Margin = new Padding(0, 14, 0, 14);
             actions.Controls.Add(centerButton, 0, 0);
             actions.Controls.Add(applyButton, 2, 0);
             layout.Controls.Add(actions, 1, 0);
+            footer.Controls.Add(layout);
             return footer;
-        }
-
-        private static Button LinkButton(string text)
-        {
-            Button button = new Button();
-            button.Text = text;
-            button.AutoSize = false;
-            button.Size = new Size(104, 30);
-            button.FlatStyle = FlatStyle.Flat;
-            button.FlatAppearance.BorderSize = 1;
-            button.FlatAppearance.BorderColor = Ui.LineStrong;
-            button.FlatAppearance.MouseOverBackColor = Ui.Soft;
-            button.BackColor = Color.White;
-            button.ForeColor = Ui.Text;
-            button.Font = Ui.Font(8.8F);
-            button.Cursor = Cursors.Hand;
-            button.Resize += delegate { button.Region = new Region(Ui.RoundRect(button.ClientRectangle, 8)); };
-            return button;
-        }
-
-        private static void StyleButton(Button button, bool primary)
-        {
-            button.AutoSize = false;
-            button.Height = 38;
-            button.FlatStyle = FlatStyle.Flat;
-            button.FlatAppearance.BorderSize = 1;
-            button.Font = Ui.Font(9.5F, FontStyle.Bold);
-            button.Cursor = Cursors.Hand;
-            if (primary)
-            {
-                button.BackColor = Ui.Accent;
-                button.ForeColor = Color.White;
-                button.FlatAppearance.BorderColor = Ui.Accent;
-                button.FlatAppearance.MouseOverBackColor = Ui.AccentDark;
-                button.FlatAppearance.MouseDownBackColor = Ui.AccentDark;
-            }
-            else
-            {
-                button.BackColor = Color.White;
-                button.ForeColor = Ui.Text;
-                button.FlatAppearance.BorderColor = Ui.LineStrong;
-                button.FlatAppearance.MouseOverBackColor = Ui.Soft;
-            }
-            button.Resize += delegate { button.Region = new Region(Ui.RoundRect(button.ClientRectangle, 9)); };
         }
 
         private void DrawWindowItem(object sender, DrawItemEventArgs e)
@@ -1282,72 +2834,154 @@ namespace WindowResizer
             if (e.Index < 0 || e.Index >= windowList.Items.Count) return;
             WindowItem item = windowList.Items[e.Index] as WindowItem;
             if (item == null) return;
-            bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+
+            // 每次整行绘制先按列表底色铺满整个 e.Bounds，彻底消除缩放/最大化时旧胶囊与旧边框残影。
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush baseBrush = new SolidBrush(Palette.Card))
+                e.Graphics.FillRectangle(baseBrush, e.Bounds);
+
+            RowTone tone = GetRowTone(e.Index);
+            bool isSelected = windowList.SelectedIndex == e.Index;
+
             Rectangle row = e.Bounds;
-            row.Inflate(-3, -2);
-            using (GraphicsPath rowPath = Ui.RoundRect(row, 10))
-            using (SolidBrush rowBrush = new SolidBrush(selected ? Ui.AccentSoft : Ui.Card))
+            row.Inflate(-4, -3);
+
+            Color fill = Palette.Blend(Palette.Card, Palette.RowHover, tone.Hover);
+            fill = Palette.Blend(fill, Palette.AccentSoft, tone.Select);
+            DrawKit.FillRound(e.Graphics, row, 10, fill);
+
+            if (tone.Select > 0.01F)
             {
-                e.Graphics.FillPath(rowBrush, rowPath);
-                if (selected)
-                    using (Pen rowPen = new Pen(Ui.AccentLine))
-                        e.Graphics.DrawPath(rowPen, rowPath);
-            }
-            if (selected)
-            {
-                using (SolidBrush accent = new SolidBrush(Ui.Accent))
-                    e.Graphics.FillRectangle(accent, row.Left, row.Top + 14, 3, row.Height - 28);
+                // 左侧选中指示条随选中进度淡入
+                Rectangle bar = new Rectangle(row.Left, row.Top + 15, 3, row.Height - 30);
+                DrawKit.FillRound(e.Graphics, bar, 2, Color.FromArgb((int)(255 * tone.Select), Palette.Accent));
             }
 
-            Rectangle iconRect = new Rectangle(row.Left + 12, row.Top + (row.Height - 32) / 2, 32, 32);
-            using (GraphicsPath path = Ui.RoundRect(iconRect, 9))
-            using (SolidBrush fill = new SolidBrush(selected ? Color.FromArgb(217, 227, 255) : Color.FromArgb(242, 245, 250)))
-                e.Graphics.FillPath(fill, path);
-            string letter = item.Title.Substring(0, 1).ToUpperInvariant();
-            TextRenderer.DrawText(e.Graphics, letter, iconFont, iconRect,
-                selected ? Ui.Accent : Ui.Muted,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-
-            int tickSpace = 26;
-            int pillWidth = TextRenderer.MeasureText(item.SizeText, subtitleFont).Width + 18;
-            Rectangle pill = new Rectangle(row.Right - 12 - tickSpace - pillWidth,
-                row.Top + (row.Height - 22) / 2, pillWidth, 22);
-            using (GraphicsPath path = Ui.RoundRect(pill, 11))
-            using (SolidBrush fill = new SolidBrush(selected ? Color.White : Ui.Soft))
-            using (Pen pen = new Pen(selected ? Ui.AccentLine : Ui.Line))
+            int iconSize = 32;
+            Rectangle iconRect = new Rectangle(row.Left + 12, row.Top + (row.Height - iconSize) / 2, iconSize, iconSize);
+            bool hasIcon = item.IconImage != null;
+            if (!hasIcon)
             {
-                e.Graphics.FillPath(fill, path);
-                e.Graphics.DrawPath(pen, path);
+                Color boxFill = Palette.Blend(Palette.Soft, Palette.AccentSoft, tone.Select);
+                DrawKit.FillRound(e.Graphics, iconRect, 9, boxFill);
+                string letter = string.IsNullOrEmpty(item.Title) ? "?" : item.Title.Substring(0, 1).ToUpperInvariant();
+                TextRenderer.DrawText(e.Graphics, letter, iconFallbackFont, iconRect,
+                    Palette.Blend(Palette.Muted, Palette.Accent, tone.Select),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }
-            TextRenderer.DrawText(e.Graphics, item.SizeText, subtitleFont, pill,
-                selected ? Color.FromArgb(30, 63, 157) : Ui.Muted,
+            else
+            {
+                e.Graphics.DrawImage(item.IconImage, iconRect.X + 2, iconRect.Y + 2, 28, 28);
+            }
+
+            int pillWidth = TextRenderer.MeasureText(item.SizeText, itemPillFont).Width + 20;
+            Rectangle pill = new Rectangle(row.Right - 14 - pillWidth,
+                row.Top + (row.Height - 24) / 2, pillWidth, 24);
+            Color pillBg = Palette.Blend(Palette.Soft, Palette.Card, tone.Select);
+            Color pillBorder = Palette.Blend(Palette.Line, Palette.AccentBorder, tone.Select * 0.65F);
+            DrawKit.FillRound(e.Graphics, pill, 12, pillBg);
+            DrawKit.StrokeRound(e.Graphics, pill, 12, pillBorder, 1F);
+            TextRenderer.DrawText(e.Graphics, item.SizeText, itemPillFont, pill,
+                Palette.Blend(Palette.Secondary, Palette.Text, tone.Select * 0.6F),
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
             int textLeft = iconRect.Right + 12;
             int textWidth = pill.Left - textLeft - 12;
             if (textWidth < 40) textWidth = 40;
-            TextRenderer.DrawText(e.Graphics, item.Title, titleFont,
-                new Rectangle(textLeft, row.Top + 8, textWidth, 20),
-                selected ? Color.FromArgb(30, 63, 157) : Ui.Text,
+            TextRenderer.DrawText(e.Graphics, item.Title, itemTitleFont,
+                new Rectangle(textLeft, row.Top + 9, textWidth, 20),
+                Palette.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-            TextRenderer.DrawText(e.Graphics, item.ProcessName, subtitleFont,
-                new Rectangle(textLeft, row.Top + 27, textWidth, 18), Ui.Muted,
+            TextRenderer.DrawText(e.Graphics, item.ProcessName, itemSubFont,
+                new Rectangle(textLeft, row.Top + 30, textWidth, 18), Palette.Muted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
-            if (selected)
+            // 键盘焦点虚线框：仅键盘导航时可见
+            if ((e.State & DrawItemState.Focus) == DrawItemState.Focus && windowList.Focused)
+                DrawKit.StrokeRound(e.Graphics, row, 10, Palette.FocusRing, 1F);
+        }
+
+        private RowTone GetRowTone(int index)
+        {
+            RowTone tone;
+            if (!rowTones.TryGetValue(index, out tone))
             {
-                Rectangle check = new Rectangle(row.Right - 12 - 18, row.Top + (row.Height - 18) / 2, 18, 18);
-                using (SolidBrush brush = new SolidBrush(Ui.Accent))
-                    e.Graphics.FillEllipse(brush, check);
-                TextRenderer.DrawText(e.Graphics, "✓", Ui.Font(8.5F, FontStyle.Bold), check,
-                    Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                tone = new RowTone();
+                tone.Hover = index == hoverRowIndex ? 1F : 0F;
+                tone.Select = windowList.SelectedIndex == index ? 1F : 0F;
+                rowTones[index] = tone;
+            }
+            return tone;
+        }
+
+        private void KickListAnimation()
+        {
+            if (!MotionSettings.AnimationsEnabled() || !IsHandleCreated)
+            {
+                rowTones.Clear();
+                windowList.Invalidate();
+                return;
+            }
+            AnimationClock.Shared.Register(windowList, OnListAnimTick);
+            windowList.Invalidate();
+        }
+
+        private void OnListAnimTick(int deltaMs)
+        {
+            bool active = false;
+            HashSet<int> keep = new HashSet<int>();
+            foreach (KeyValuePair<int, RowTone> pair in rowTones)
+                keep.Add(pair.Key);
+            for (int i = 0; i < windowList.Items.Count; i++) keep.Add(i);
+            keep.Add(hoverRowIndex);
+
+            foreach (int index in keep)
+            {
+                if (index < -1 || index >= windowList.Items.Count) continue;
+                RowTone tone = GetRowTone(index);
+                float targetHover = index == hoverRowIndex ? 1F : 0F;
+                float targetSelect = index == windowList.SelectedIndex ? 1F : 0F;
+                tone.Hover = MotionMath.Advance(tone.Hover, targetHover, deltaMs, 130);
+                tone.Select = MotionMath.Advance(tone.Select, targetSelect, deltaMs, 150);
+                if (MotionMath.IsRunning(tone.Hover, targetHover) || MotionMath.IsRunning(tone.Select, targetSelect))
+                    active = true;
+            }
+            windowList.Invalidate();
+            if (!active)
+                AnimationClock.Shared.Unregister(windowList);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (windowList != null)
+            {
+                int target = ScaleRowHeight();
+                if (windowList.ItemHeight != target) windowList.ItemHeight = target;
+                rowTones.Clear();
+                windowList.Invalidate(true);
             }
         }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_SIZING = 0x0214;
+            const int WM_EXITSIZEMOVE = 0x0232;
+            const int WM_WINDOWPOSCHANGED = 0x0047;
+            base.WndProc(ref m);
+            if (m.Msg == WM_SIZING || m.Msg == WM_EXITSIZEMOVE || m.Msg == WM_WINDOWPOSCHANGED)
+            {
+                if (windowList != null && windowList.IsHandleCreated)
+                    windowList.Invalidate(true);
+            }
+        }
+
         private void RefreshWindows(bool announce)
         {
             IntPtr previous = selectedHandle;
             List<WindowItem> items = Native.EnumerateWindows(Handle);
+            // 预填充图标缓存，避免绘制时重复查找
+            foreach (WindowItem item in items) { Image unused = item.IconImage; }
             windowList.BeginUpdate();
             try
             {
@@ -1355,6 +2989,8 @@ namespace WindowResizer
                 foreach (WindowItem item in items) windowList.Items.Add(item);
             }
             finally { windowList.EndUpdate(); }
+            rowTones.Clear();
+            hoverRowIndex = -1;
             FitPill(countLabel, items.Count + " 个窗口");
 
             int restored = -1;
@@ -1363,17 +2999,45 @@ namespace WindowResizer
                 WindowItem item = windowList.Items[i] as WindowItem;
                 if (item != null && item.Handle == previous) { restored = i; break; }
             }
-            if (restored >= 0) windowList.SelectedIndex = restored;
-            else if (windowList.SelectedIndex >= 0) windowList.ClearSelected();
-            if (restored < 0 && previous != IntPtr.Zero && announce)
+            bool hadSelection = previous != IntPtr.Zero;
+            if (restored >= 0)
+            {
+                windowList.SelectedIndex = restored;
+                windowList.Invalidate();
+            }
+            else if (windowList.SelectedIndex >= 0)
+            {
+                windowList.ClearSelected();
+            }
+
+            if (hadSelection && restored < 0)
+            {
+                selectedHandle = IntPtr.Zero;
+                FitPill(currentSizeLabel, "未选择");
                 SetStatus("之前选择的窗口已关闭，已刷新列表", true);
+            }
             else if (announce)
-                SetStatus("共有 " + items.Count + " 个可调整窗口", false);
-            OnSelectionChanged();
+            {
+                OnSelectionChanged(false);
+                SetStatus(restored >= 0
+                    ? "列表已刷新，保留所选窗口 · 共 " + items.Count + " 个"
+                    : "共有 " + items.Count + " 个可调整窗口", false);
+            }
+            else if (restored < 0)
+            {
+                OnSelectionChanged(false);
+            }
+            windowList.Invalidate();
         }
 
         private void OnSelectionChanged()
         {
+            OnSelectionChanged(true);
+        }
+
+        private void OnSelectionChanged(bool overwriteStatus)
+        {
+            if (replacingSnapshot) return;
             WindowItem item = windowList.SelectedItem as WindowItem;
             if (item == null)
             {
@@ -1381,10 +3045,12 @@ namespace WindowResizer
                 SetSelected(false);
                 FitPill(currentSizeLabel, "未选择");
                 SetStatus("请选择一个窗口开始", false);
+                KickListAnimation();
                 return;
             }
             if (!Native.WindowExists(item.Handle) || !Native.IsResponsive(item.Handle))
             {
+                selectedHandle = IntPtr.Zero;
                 RefreshWindows(true);
                 return;
             }
@@ -1396,8 +3062,11 @@ namespace WindowResizer
             heightInput.Text = Math.Max(1, Math.Min(10000, bounds.Height)).ToString();
             updatingInputs = false;
             SetSelected(true);
-            SetStatus("已选择 " + item.Title + " · 当前 " + bounds.Width + " × " + bounds.Height, false);
-            UpdateState();
+            if (overwriteStatus)
+                SetStatus("已选择 " + item.Title + " · 当前 " + bounds.Width + " × " + bounds.Height, false);
+            else
+                ApplyResolvedState();
+            KickListAnimation();
         }
 
         private void SetSelected(bool selected)
@@ -1405,69 +3074,76 @@ namespace WindowResizer
             widthInput.Enabled = selected;
             heightInput.Enabled = selected;
             centerCheck.Enabled = selected;
-            applyButton.Enabled = selected;
             centerButton.Enabled = selected;
-            foreach (Button chip in presetButtons) chip.Enabled = selected;
-            hintPanel.Visible = !selected;
-            if (!selected)
-            {
-                warningPanel.Visible = false;
-                if (warningRowStyle != null) warningRowStyle.Height = 0;
-                applyButton.Text = "应用分辨率";
-                centerHelp.Text = "选择窗口后，可选择是否居中。";
-            }
+            foreach (PresetButton chip in presetButtons) chip.Enabled = selected;
         }
 
-        private void UpdateState()
+        private void OnInputTextChanged()
         {
             if (updatingInputs) return;
+            int w, h;
+            bool valid = TryReadDimensions(widthInput.Text, heightInput.Text, out w, out h);
+            // 手动输入时：旧的成功类消息立即作废；若上次是动作错误且输入恢复合法，动作错误也一并清除。
+            if (valid || actionIsError || string.IsNullOrEmpty(actionMessage))
+            {
+                actionMessage = "";
+                actionIsError = false;
+            }
+            ApplyResolvedState();
+        }
+
+        private void SetStatus(string text, bool error)
+        {
+            actionMessage = text ?? "";
+            actionIsError = error;
+            ApplyResolvedState();
+        }
+
+        private void ApplyResolvedState()
+        {
             WindowItem item = windowList.SelectedItem as WindowItem;
-            if (item == null || selectedHandle == IntPtr.Zero)
-            {
-                SetSelected(false);
-                return;
-            }
-            int width;
-            int height;
-            if (!TryReadDimensions(out width, out height))
-            {
-                warningPanel.Visible = false;
-                if (warningRowStyle != null) warningRowStyle.Height = 0;
-                applyButton.Enabled = false;
-                applyButton.Text = "应用分辨率";
-                return;
-            }
-            Rectangle area = Native.WorkArea(selectedHandle);
-            bool excessive = Geometry.ExceedsWorkArea(area, width, height);
-            warningPanel.Visible = excessive;
-            if (warningRowStyle != null) warningRowStyle.Height = excessive ? 46 : 0;
-            if (excessive)
-                warningPanel.Message = "大于当前屏幕工作区（" + area.Width + " × " + area.Height +
-                    "），可能覆盖任务栏。";
-            centerHelp.Text = centerCheck.Checked
-                ? "调整尺寸后，把窗口放到当前屏幕中央。"
-                : "保持窗口当前位置；需要居中时再打开。";
-            applyButton.Enabled = true;
-            applyButton.Text = "应用 " + width + " × " + height + (centerCheck.Checked ? " 并居中" : "");
-            foreach (Button chip in presetButtons)
+            bool hasSelection = item != null && selectedHandle != IntPtr.Zero && Native.WindowExists(selectedHandle);
+            SetSelected(hasSelection);
+
+            Rectangle area = hasSelection ? Native.WorkArea(selectedHandle) : new Rectangle(0, 0, 1920, 1080);
+            UiSnapshot snap = UiStateLogic.Resolve(
+                hasSelection, widthInput.Text, heightInput.Text, area.Width, area.Height,
+                centerCheck.Checked, actionMessage, actionIsError);
+
+            centerHelp.Text = snap.CenterHelpText;
+            applyButton.Text = snap.ApplyText;
+            applyButton.Enabled = snap.CanApply;
+
+            foreach (PresetButton chip in presetButtons)
             {
                 Size preset = (Size)chip.Tag;
-                bool active = preset.Width == width && preset.Height == height;
-                chip.BackColor = active ? Ui.AccentSoft : Ui.Soft;
-                chip.ForeColor = active ? Color.FromArgb(36, 75, 185) : Color.FromArgb(75, 86, 109);
-                chip.FlatAppearance.BorderColor = active ? Ui.AccentLine : Ui.Line;
+                int w, h;
+                bool valid = TryReadDimensions(widthInput.Text, heightInput.Text, out w, out h);
+                chip.Active = hasSelection && valid && preset.Width == w && preset.Height == h;
             }
+
+            noticePanel.Kind = snap.Notice;
+            noticePanel.Message = snap.NoticeText;
+
+            statusText.Text = snap.StatusText;
+            statusText.ForeColor = snap.StatusColor;
+            statusDot.DotColor = snap.StatusDotColor;
+        }
+
+        private static bool TryReadDimensions(string widthText, string heightText, out int width, out int height)
+        {
+            width = 0;
+            height = 0;
+            return UiStateLogic.TryParseDimension(widthText, out width) &&
+                   UiStateLogic.TryParseDimension(heightText, out height);
         }
 
         private bool TryReadDimensions(out int width, out int height)
         {
-            width = 0;
-            height = 0;
-            return int.TryParse(widthInput.Text, out width) &&
-                int.TryParse(heightInput.Text, out height) &&
-                width >= 1 && width <= 10000 &&
-                height >= 1 && height <= 10000;
+            return TryReadDimensions(widthInput.Text, heightInput.Text, out width, out height);
         }
+
+
 
         private void ApplyResolution()
         {
@@ -1483,7 +3159,7 @@ namespace WindowResizer
             int height;
             if (!TryReadDimensions(out width, out height))
             {
-                SetStatus("宽度和高度必须是 1–10000 之间的整数", true);
+                SetStatus("宽度和高度需为 1–10000 之间的整数", true);
                 return;
             }
             Rectangle bounds = Native.WindowBounds(item.Handle);
@@ -1494,9 +3170,45 @@ namespace WindowResizer
                 SetStatus(Native.LastMoveError == 5 ? "权限不足：请以管理员身份运行后再调整" : "调整失败，窗口可能已关闭", true);
                 return;
             }
-            FitPill(currentSizeLabel, "当前 " + width + " × " + height);
-            SetStatus("已将 " + item.Title + " 调整为 " + width + " × " + height +
+            Rectangle after = Native.WindowBounds(item.Handle);
+            FitPill(currentSizeLabel, "当前 " + after.Width + " × " + after.Height);
+            updatingInputs = true;
+            widthInput.Text = after.Width.ToString();
+            heightInput.Text = after.Height.ToString();
+            updatingInputs = false;
+            // 更新列表项快照，让左侧尺寸胶囊立刻反映新尺寸
+            ReplaceWindowItemSnapshot(item.Handle, after);
+            SetStatus("已将 " + ShortTitle(item.Title) + " 调整为 " + after.Width + " × " + after.Height +
                 (centerCheck.Checked ? "，并居中" : ""), false);
+        }
+
+        private static string ShortTitle(string title)
+        {
+            if (string.IsNullOrEmpty(title)) return title;
+            return title.Length <= 18 ? title : title.Substring(0, 18) + "…";
+        }
+
+        private bool replacingSnapshot;
+
+        private void ReplaceWindowItemSnapshot(IntPtr handle, Rectangle after)
+        {
+            for (int i = 0; i < windowList.Items.Count; i++)
+            {
+                WindowItem old = windowList.Items[i] as WindowItem;
+                if (old != null && old.Handle == handle)
+                {
+                    WindowItem fresh = new WindowItem(old.Handle, old.Title, old.ProcessName, after.Width, after.Height, old.ExecutablePath);
+                    int selected = windowList.SelectedIndex;
+                    replacingSnapshot = true;
+                    windowList.BeginUpdate();
+                    windowList.Items[i] = fresh;
+                    windowList.EndUpdate();
+                    if (selected >= 0 && selected < windowList.Items.Count) windowList.SelectedIndex = selected;
+                    windowList.Invalidate();
+                    replacingSnapshot = false;
+                    break;
+                }
+            }
         }
 
         private void CenterOnly()
@@ -1517,7 +3229,7 @@ namespace WindowResizer
                 SetStatus(Native.LastMoveError == 5 ? "权限不足：请以管理员身份运行后再调整" : "居中失败，窗口可能已关闭", true);
                 return;
             }
-            SetStatus("已将 " + item.Title + " 居中，尺寸保持不变", false);
+            SetStatus("已将 " + ShortTitle(item.Title) + " 居中，尺寸保持不变", false);
         }
 
         private void CheckForUpdate()
@@ -1525,21 +3237,17 @@ namespace WindowResizer
             if (checkingUpdate) return;
             checkingUpdate = true;
             updateButton.Enabled = false;
-            updateButton.Text = "\u68c0\u67e5\u4e2d\u2026";
-            SetStatus("\u6b63\u5728\u68c0\u67e5\u66f4\u65b0\u2026", false);
+            updateButton.Glyph = "refresh";
+            updateButton.SetSpinning(true);
+            updateButton.Text = "检查中…";
+            SetStatus("正在检查更新…", false);
 
             Thread worker = new Thread(delegate()
             {
                 string json = null;
                 string error = null;
-                try
-                {
-                    json = UpdateService.FetchLatest();
-                }
-                catch (Exception ex)
-                {
-                    error = ex.Message;
-                }
+                try { json = UpdateService.FetchLatest(); }
+                catch (Exception ex) { error = ex.Message; }
                 try
                 {
                     if (IsHandleCreated && !IsDisposed)
@@ -1554,35 +3262,36 @@ namespace WindowResizer
         private void OnUpdateChecked(string json, string error)
         {
             checkingUpdate = false;
+            updateButton.SetSpinning(false);
+            updateButton.Glyph = "download";
             updateButton.Enabled = true;
-            updateButton.Text = "\u27f3 \u68c0\u67e5\u66f4\u65b0";
+            updateButton.Text = "检查更新";
             if (!string.IsNullOrEmpty(error))
             {
-                SetStatus("\u68c0\u67e5\u66f4\u65b0\u5931\u8d25\uff1a" + error, true);
+                SetStatus("检查更新失败：网络连接异常，请稍后重试", true);
                 return;
             }
             string tag = UpdateService.ReadTag(json);
             if (string.IsNullOrEmpty(tag))
             {
-                SetStatus("\u68c0\u67e5\u66f4\u65b0\u5931\u8d25\uff1a\u8fd4\u56de\u5185\u5bb9\u65e0\u6cd5\u89e3\u6790", true);
+                SetStatus("检查更新失败：返回内容无法解析", true);
                 return;
             }
             if (UpdateCheck.Compare(UpdateCheck.CurrentVersion, tag) >= 0)
             {
-                SetStatus("\u5f53\u524d\u5df2\u662f\u6700\u65b0\u7248\u672c v" + UpdateCheck.CurrentVersion, false);
+                SetStatus("当前已是最新版本 v" + UpdateCheck.CurrentVersion, false);
                 return;
             }
             string name = UpdateService.ReadName(json);
             string notes = UpdateService.ReadBody(json);
-            SetStatus("\u53d1\u73b0\u65b0\u7248\u672c " + tag, false);
+            SetStatus("发现新版本 " + tag, false);
             ShowUpdateDialog(tag, name, notes);
         }
 
         private void ShowUpdateDialog(string tag, string name, string notes)
         {
-            string title = "\u53d1\u73b0\u65b0\u7248\u672c " + tag;
-            string head = "\u5f53\u524d\u7248\u672c v" + UpdateCheck.CurrentVersion +
-                "\uff0c\u6700\u65b0\u7248\u672c " + tag + "\u3002";
+            string title = "发现新版本 " + tag;
+            string head = "当前版本 v" + UpdateCheck.CurrentVersion + "，最新版本 " + tag + "。";
             if (!string.IsNullOrEmpty(name)) head += "\r\n" + name;
             string body = string.IsNullOrEmpty(notes) ? "\r\n" : "\r\n\r\n" + notes.Trim();
             DialogResult result = MessageBox.Show(this, head + body,
@@ -1601,19 +3310,11 @@ namespace WindowResizer
             }
             catch (Exception ex)
             {
-                MessageBox.Show("\u65e0\u6cd5\u6253\u5f00\u4e0b\u8f7d\u9875\uff1a" + ex.Message,
-                    "\u68c0\u67e5\u66f4\u65b0", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("无法打开下载页：" + ex.Message,
+                    "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
-
-        private void SetStatus(string text, bool error)
-        {
-            statusText.Text = text;
-            statusText.ForeColor = error ? Ui.Error : Ui.Muted;
-            statusDot.ForeColor = error ? Ui.Error : Ui.Success;
-        }
     }
-
 
 #if !TEST
     internal static class Program

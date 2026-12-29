@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using WindowResizer;
 
 namespace WindowResizerTests
@@ -25,6 +26,18 @@ namespace WindowResizerTests
             Run("从发布接口读出标签", ReleaseTagIsParsed);
             Run("从发布接口读出更新说明", ReleaseNotesAreParsed);
             Run("接口内容非法时返回空", MalformedResponseReturnsNull);
+            Run("全部文字与背景色对比度达到 4.5 比 1", ContrastPairsMeetAccessibility);
+            Run("未选择窗口时禁用应用且给出选择提示", StateUnselectedDisablesApply);
+            Run("已选择且尺寸合法时可应用", StateSelectedValidEnablesApply);
+            Run("勾选居中后按钮文案包含并居中", StateCenterCheckedChangesApplyText);
+            Run("超出屏幕工作区只警告不阻止应用", StateOversizeWarnsButAllowsApply);
+            Run("空输入或越界或非数字输入时禁用并提示原因", StateInvalidInputsShowError);
+            Run("输入非法时绝不残留上一次填入成功的提示", StateInvalidInputOverridesOldSuccessMessage);
+            Run("输入恢复合法后立即清除旧的输入错误状态", StateRecoveryClearsError);
+            Run("尺寸解析拒绝负数小数和超过一万", DimensionParserRejectsOutOfRange);
+            Run("缓动函数端点精确且单调无过冲", EaseOutEndpointsAndMonotonic);
+            Run("动画中途打断改向时数值连续不跳变", AnimationInterruptContinuity);
+            Run("开关轨道圆角在窄高度下不被退化成直角矩形", SwitchTrackKeepsRoundedCorners);
             Console.WriteLine(failures == 0 ? "PASS" : "FAIL " + failures);
             return failures == 0 ? 0 : 1;
         }
@@ -163,6 +176,145 @@ namespace WindowResizerTests
         private static void AssertTrue(bool condition)
         {
             if (!condition) throw new Exception("expected true");
+        }
+
+        private static void ContrastPairsMeetAccessibility()
+        {
+            Color[][] pairs = Palette.ContrastPairs();
+            AssertTrue(pairs.Length > 15);
+            for (int i = 0; i < pairs.Length; i++)
+            {
+                double ratio = Palette.ContrastRatio(pairs[i][0], pairs[i][1]);
+                if (ratio < 4.5)
+                    throw new Exception("对比度组合 #" + i + " 只有 " + ratio.ToString("0.00"));
+            }
+        }
+
+        private static void StateUnselectedDisablesApply()
+        {
+            UiSnapshot s = UiStateLogic.Resolve(false, "1280", "720", 1920, 1080, false, "", false);
+            AssertTrue(!s.CanApply);
+            AssertTrue(s.Notice == NoticeKind.Hint);
+            EqualString("应用分辨率", s.ApplyText);
+            AssertTrue(s.NoticeText.Contains("选择一个窗口"));
+        }
+
+        private static void StateSelectedValidEnablesApply()
+        {
+            UiSnapshot s = UiStateLogic.Resolve(true, "1280", "720", 1920, 1080, false, "", false);
+            AssertTrue(s.CanApply);
+            EqualString("应用 1280 × 720", s.ApplyText);
+            AssertTrue(!s.StatusIsError);
+            AssertTrue(s.Notice == NoticeKind.Hint);
+        }
+
+        private static void StateCenterCheckedChangesApplyText()
+        {
+            UiSnapshot s = UiStateLogic.Resolve(true, "1920", "1080", 2560, 1392, true, "", false);
+            EqualString("应用 1920 × 1080 并居中", s.ApplyText);
+            AssertTrue(s.CenterHelpText.Contains("中央"));
+        }
+
+        private static void StateOversizeWarnsButAllowsApply()
+        {
+            UiSnapshot s = UiStateLogic.Resolve(true, "4000", "3000", 2560, 1392, false, "", false);
+            AssertTrue(s.CanApply);
+            AssertTrue(s.Notice == NoticeKind.Warning);
+            AssertTrue(s.Oversize);
+            AssertTrue(s.NoticeText.Contains("2560"));
+        }
+
+        private static void StateInvalidInputsShowError()
+        {
+            string[] badPairs = new string[] { "", "1280", "1280", "", "0", "720", "10001", "720", "abc", "720", "-5", "720", "12.5", "720" };
+            for (int i = 0; i < badPairs.Length; i += 2)
+            {
+                UiSnapshot s = UiStateLogic.Resolve(true, badPairs[i], badPairs[i + 1], 1920, 1080, false, "", false);
+                AssertTrue(!s.CanApply);
+                AssertTrue(s.StatusIsError);
+                AssertTrue(s.Notice == NoticeKind.Error);
+                AssertTrue(s.StatusColor == Palette.Error);
+                AssertTrue(s.StatusText.Contains("1–10000"));
+            }
+        }
+
+        private static void StateInvalidInputOverridesOldSuccessMessage()
+        {
+            UiSnapshot s = UiStateLogic.Resolve(true, "1920", "", 1920, 1080, false,
+                "已填入 1920 × 1080，点击应用生效", false);
+            AssertTrue(!s.CanApply);
+            AssertTrue(s.StatusIsError);
+            AssertTrue(s.StatusText.Contains("1–10000"));
+            AssertTrue(!s.StatusText.Contains("已填入"));
+        }
+
+        private static void StateRecoveryClearsError()
+        {
+            UiSnapshot s = UiStateLogic.Resolve(true, "1280", "720", 1920, 1080, false,
+                "宽度和高度需为 1–10000 之间的整数", true);
+            AssertTrue(s.CanApply);
+            AssertTrue(!s.StatusIsError);
+            AssertTrue(s.StatusColor != Palette.Error);
+            AssertTrue(!s.StatusText.Contains("1–10000"));
+        }
+
+        private static void DimensionParserRejectsOutOfRange()
+        {
+            int v;
+            AssertTrue(!UiStateLogic.TryParseDimension("0", out v));
+            AssertTrue(!UiStateLogic.TryParseDimension("10001", out v));
+            AssertTrue(!UiStateLogic.TryParseDimension("-1", out v));
+            AssertTrue(!UiStateLogic.TryParseDimension("72.5", out v));
+            AssertTrue(!UiStateLogic.TryParseDimension("1e3", out v));
+            AssertTrue(UiStateLogic.TryParseDimension("10000", out v) && v == 10000);
+            AssertTrue(UiStateLogic.TryParseDimension("1", out v) && v == 1);
+        }
+
+        private static void EaseOutEndpointsAndMonotonic()
+        {
+            AssertNear(0F, MotionMath.EaseOut(0F), 0.0001F);
+            AssertNear(1F, MotionMath.EaseOut(1F), 0.0001F);
+            AssertNear(0F, MotionMath.EaseOut(-0.5F), 0.0001F);
+            AssertNear(1F, MotionMath.EaseOut(1.5F), 0.0001F);
+            float prev = 0F;
+            for (int i = 1; i <= 20; i++)
+            {
+                float t = i / 20F;
+                float v = MotionMath.EaseOut(t);
+                AssertTrue(v >= prev && v <= 1F);
+                prev = v;
+            }
+            AssertTrue(MotionMath.EaseOut(0.5F) > 0.5F);
+        }
+
+        private static void AnimationInterruptContinuity()
+        {
+            // 向 1 前进 50ms
+            float mid = MotionMath.Advance(0F, 1F, 50, 180);
+            AssertTrue(mid > 0.05F && mid < 1F);
+            // 立即反向朝 0 走 50ms：从当前值 mid 出发，结果必须介于 0 与 mid 之间，绝不跳回 0 或 1
+            float back = MotionMath.Advance(mid, 0F, 50, 180);
+            AssertTrue(back > 0F && back < mid);
+            // 到点必须精确到位
+            AssertNear(1F, MotionMath.Advance(0.6F, 1F, 200, 180), 0.0001F);
+            AssertNear(0.6F, MotionMath.Advance(0.6F, 1F, 0, 180), 0.0001F);
+        }
+
+        private static void SwitchTrackKeepsRoundedCorners()
+        {
+            using (GraphicsPath path = DrawKit.RoundRect(new Rectangle(0, 1, 43, 22), 11))
+            {
+                // 若宽高判断误用 2*radius=22 与高度 21 比较，会退化成矩形（仅 5 个顶点、无圆弧）。
+                AssertTrue(path.PointCount >= 8);
+                RectangleF b = path.GetBounds();
+                AssertTrue(b.Width >= 42F && b.Height >= 21F);
+            }
+        }
+
+        private static void AssertNear(float expected, float actual, float tolerance)
+        {
+            if (Math.Abs(expected - actual) > tolerance)
+                throw new Exception("expected " + expected + ", got " + actual);
         }
 
         private static void EqualString(string expected, string actual)
