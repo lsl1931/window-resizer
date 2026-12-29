@@ -38,6 +38,12 @@ namespace WindowResizerTests
             Run("缓动函数端点精确且单调无过冲", EaseOutEndpointsAndMonotonic);
             Run("动画中途打断改向时数值连续不跳变", AnimationInterruptContinuity);
             Run("开关轨道圆角在窄高度下不被退化成直角矩形", SwitchTrackKeepsRoundedCorners);
+            Run("从 GitHub 接口提取匹配版本的安装包地址与 SHA256", UpdateAssetExtractionWorks);
+            Run("拒绝非官方域名或非匹配版本的安装包地址", UpdateAssetExtractionRejectsUntrusted);
+            Run("SHA256 计算结果与已知哈希一致", Sha256HexMatchesKnownDigest);
+            Run("静默安装参数包含无交互与指定目录", SilentInstallArgsAreCorrect);
+            Run("安装引导脚本只重启成功结果且失败回退旧程序", ApplyScriptHasSafeFallback);
+            Run("真实含嵌套 uploader 对象的 GitHub JSON 能正确解析安装包", RealGitHubJsonWithNestedUploaderParses);
             Console.WriteLine(failures == 0 ? "PASS" : "FAIL " + failures);
             return failures == 0 ? 0 : 1;
         }
@@ -309,6 +315,93 @@ namespace WindowResizerTests
                 RectangleF b = path.GetBounds();
                 AssertTrue(b.Width >= 42F && b.Height >= 21F);
             }
+        }
+
+        private static void UpdateAssetExtractionWorks()
+        {
+            string json = "{ \"tag_name\": \"v0.3.0\", \"assets\": [" +
+                "{ \"name\": \"Source.zip\", \"browser_download_url\": \"https://github.com/lsl1931/window-resizer/archive/refs/tags/v0.3.0.zip\" }," +
+                "{ \"name\": \"WindowResizer-Setup-0.3.0.exe\", \"size\": 12345, " +
+                "\"browser_download_url\": \"https://github.com/lsl1931/window-resizer/releases/download/v0.3.0/WindowResizer-Setup-0.3.0.exe\", " +
+                "\"digest\": \"sha256:14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06\" } ] }";
+            string info = UpdateService.ReadAssetDownloadUrl(json, "v0.3.0");
+            AssertTrue(info != null);
+            string[] parts = info.Split('\n');
+            Equal(2, parts.Length);
+            EqualString("https://github.com/lsl1931/window-resizer/releases/download/v0.3.0/WindowResizer-Setup-0.3.0.exe", parts[0]);
+            EqualString("14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06", parts[1]);
+        }
+
+        private static void UpdateAssetExtractionRejectsUntrusted()
+        {
+            // 非官方域名一律拒绝
+            string evilHost = "{ \"assets\": [{ \"name\": \"WindowResizer-Setup-0.3.0.exe\", " +
+                "\"browser_download_url\": \"https://evil.example.com/WindowResizer-Setup-0.3.0.exe\", " +
+                "\"digest\": \"sha256:14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06\" }] }";
+            AssertTrue(UpdateService.ReadAssetDownloadUrl(evilHost, "v0.3.0") == null);
+
+            // http 明文链接一律拒绝
+            string plainHttp = evilHost.Replace("https://evil.example.com", "http://github.com");
+            AssertTrue(UpdateService.ReadAssetDownloadUrl(plainHttp, "v0.3.0") == null);
+
+            // 版本号不匹配的安装包拒绝（避免拿到别的版本安装包）
+            string wrongVer = "{ \"assets\": [{ \"name\": \"WindowResizer-Setup-0.2.1.exe\", " +
+                "\"browser_download_url\": \"https://github.com/lsl1931/window-resizer/releases/download/v0.2.1/WindowResizer-Setup-0.2.1.exe\", " +
+                "\"digest\": \"sha256:14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06\" }] }";
+            AssertTrue(UpdateService.ReadAssetDownloadUrl(wrongVer, "v0.3.0") == null);
+
+            // 缺少 SHA-256 digest 时拒绝下载运行（宁可报错不跑未校验文件）
+            string noDigest = "{ \"assets\": [{ \"name\": \"WindowResizer-Setup-0.3.0.exe\", " +
+                "\"browser_download_url\": \"https://github.com/lsl1931/window-resizer/releases/download/v0.3.0/WindowResizer-Setup-0.3.0.exe\" }] }";
+            AssertTrue(UpdateService.ReadAssetDownloadUrl(noDigest, "v0.3.0") == null);
+        }
+
+        private static void RealGitHubJsonWithNestedUploaderParses()
+        {
+            // 与 GitHub Releases API 真实返回结构一致：assets 项里 uploader 是嵌套对象，且包含 own "name" 字段，
+            // 如果简单正则 [^{}]* 匹配就会被 uploader 的 } 截断而漏掉外层资产 name。
+            string realShaped = "{\"url\":\"https://api.github.com/repos/lsl1931/window-resizer/releases/1\","
+                + "\"tag_name\":\"v0.2.1\",\"assets\":[{\"url\":\"https://api.github.com/repos/lsl1931/window-resizer/releases/assets/123\","
+                + "\"id\":123,\"name\":\"WindowResizer-Setup-0.2.1.exe\",\"label\":\"\","
+                + "\"uploader\":{\"login\":\"github-actions[bot]\",\"id\":41898282,\"name\":\"bot\",\"type\":\"Bot\"},"
+                + "\"content_type\":\"application/x-msdownload\",\"size\":2298308,"
+                + "\"digest\":\"sha256:14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06\","
+                + "\"browser_download_url\":\"https://github.com/lsl1931/window-resizer/releases/download/v0.2.1/WindowResizer-Setup-0.2.1.exe\"}]}";
+            string info = UpdateService.ReadAssetDownloadUrl(realShaped, "v0.2.1");
+            AssertTrue(info != null);
+            string[] parts = info.Split('\n');
+            EqualString("https://github.com/lsl1931/window-resizer/releases/download/v0.2.1/WindowResizer-Setup-0.2.1.exe", parts[0]);
+            EqualString("14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06", parts[1]);
+            AssertTrue(!parts[0].Contains("bot"));
+        }
+
+        private static void Sha256HexMatchesKnownDigest()
+        {
+            string file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "wrs-sha-test-" + Guid.NewGuid().ToString("N") + ".txt");
+            try
+            {
+                System.IO.File.WriteAllBytes(file, new byte[] { (byte)'a', (byte)'b', (byte)'c' });
+                EqualString("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", UpdateService.ComputeSha256Hex(file));
+            }
+            finally { if (System.IO.File.Exists(file)) System.IO.File.Delete(file); }
+        }
+
+        private static void SilentInstallArgsAreCorrect()
+        {
+            string args = UpdateService.BuildSilentInstallArgs("C:\\Software\\WindowResizer\\");
+            AssertTrue(args.Contains("/VERYSILENT"));
+            AssertTrue(args.Contains("/SUPPRESSMSGBOXES"));
+            AssertTrue(args.Contains("/NORESTART"));
+            AssertTrue(args.Contains("/DIR=\"C:\\Software\\WindowResizer\""));
+        }
+
+        private static void ApplyScriptHasSafeFallback()
+        {
+            string script = MainForm.BuildApplyScript(4321, "C:\\Temp\\setup.exe", "C:\\Apps\\WR", "C:\\Apps\\WR\\WindowResizer.exe", "C:\\Temp\\log.txt");
+            AssertTrue(script.Contains("4321"));
+            AssertTrue(script.Contains("ExitCode") || script.Contains("$rc"));
+            AssertTrue(script.Contains("WindowResizer.exe"));
+            AssertTrue(script.Contains("VERYSILENT"));
         }
 
         private static void AssertNear(float expected, float actual, float tolerance)
