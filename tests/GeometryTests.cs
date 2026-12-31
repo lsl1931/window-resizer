@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using WindowResizer;
+using WindowResizer.Domain;
 
 namespace WindowResizerTests
 {
@@ -55,7 +56,7 @@ namespace WindowResizerTests
 
         private static void CenterKeepsCurrentSize()
         {
-            Rectangle result = Geometry.CenterIn(new Rectangle(0, 0, 1920, 1040),
+            Rectangle result = WindowGeometry.CenterIn(new Rectangle(0, 0, 1920, 1040),
                 new Rectangle(100, 80, 800, 600));
             Equal(800, result.Width);
             Equal(600, result.Height);
@@ -63,12 +64,12 @@ namespace WindowResizerTests
 
         private static void CenterUsesCurrentScreen()
         {
-            Rectangle result = Geometry.CenterIn(new Rectangle(0, 0, 1920, 1040),
+            Rectangle result = WindowGeometry.CenterIn(new Rectangle(0, 0, 1920, 1040),
                 new Rectangle(100, 80, 800, 600));
             Equal(560, result.Left);
             Equal(220, result.Top);
 
-            Rectangle leftScreen = Geometry.CenterIn(new Rectangle(-1920, 0, 1920, 1040),
+            Rectangle leftScreen = WindowGeometry.CenterIn(new Rectangle(-1920, 0, 1920, 1040),
                 new Rectangle(-1800, 80, 800, 600));
             Equal(-1360, leftScreen.Left);
             Equal(220, leftScreen.Top);
@@ -76,21 +77,21 @@ namespace WindowResizerTests
 
         private static void Fit43KeepsMargin()
         {
-            Size size = Geometry.Fit43(new Rectangle(0, 0, 1920, 1440));
+            Size size = WindowGeometry.Fit43(new Rectangle(0, 0, 1920, 1440));
             Equal(1876, size.Width);
             Equal(1408, size.Height);
         }
 
         private static void Fit43FallsBackForNarrowScreen()
         {
-            Size size = Geometry.Fit43(new Rectangle(0, 0, 800, 1200));
+            Size size = WindowGeometry.Fit43(new Rectangle(0, 0, 800, 1200));
             Equal(768, size.Width);
             Equal(576, size.Height);
         }
 
         private static void ResizeWithoutCenterKeepsPosition()
         {
-            Rectangle result = Geometry.TargetRect(
+            Rectangle result = WindowGeometry.TargetRect(
                 new Rectangle(0, 0, 1920, 1040),
                 new Rectangle(100, 120, 800, 600),
                 1280, 720, false);
@@ -102,7 +103,7 @@ namespace WindowResizerTests
 
         private static void ResizeWithCenterUsesNewSize()
         {
-            Rectangle result = Geometry.TargetRect(
+            Rectangle result = WindowGeometry.TargetRect(
                 new Rectangle(0, 0, 1920, 1040),
                 new Rectangle(100, 120, 800, 600),
                 1280, 720, true);
@@ -114,35 +115,35 @@ namespace WindowResizerTests
 
         private static void SizeExceedsWorkAreaIsDetected()
         {
-            AssertTrue(Geometry.ExceedsWorkArea(new Rectangle(0, 0, 1920, 1040), 1920, 1440));
-            AssertTrue(!Geometry.ExceedsWorkArea(new Rectangle(0, 0, 1920, 1040), 1280, 720));
+            AssertTrue(WindowGeometry.ExceedsWorkArea(new Rectangle(0, 0, 1920, 1040), 1920, 1440));
+            AssertTrue(!WindowGeometry.ExceedsWorkArea(new Rectangle(0, 0, 1920, 1040), 1280, 720));
         }
 
         private static void SameVersionIsUpToDate()
         {
-            Equal(0, UpdateCheck.Compare("0.2.0", "v0.2.0"));
+            Equal(0, VersionNumber.Compare("0.2.0", "v0.2.0"));
         }
 
         private static void NewerRemoteVersionIsDetected()
         {
-            AssertTrue(UpdateCheck.Compare("0.2.0", "v0.2.1") < 0);
-            AssertTrue(UpdateCheck.Compare("0.2.0", "v0.3.0") < 0);
-            AssertTrue(UpdateCheck.Compare("0.2.0", "v1.0.0") < 0);
+            AssertTrue(VersionNumber.Compare("0.2.0", "v0.2.1") < 0);
+            AssertTrue(VersionNumber.Compare("0.2.0", "v0.3.0") < 0);
+            AssertTrue(VersionNumber.Compare("0.2.0", "v1.0.0") < 0);
         }
 
         private static void OlderRemoteVersionIsIgnored()
         {
-            AssertTrue(UpdateCheck.Compare("0.2.0", "v0.1.9") > 0);
-            AssertTrue(UpdateCheck.Compare("0.2.0", "v0.1.1") > 0);
+            AssertTrue(VersionNumber.Compare("0.2.0", "v0.1.9") > 0);
+            AssertTrue(VersionNumber.Compare("0.2.0", "v0.1.1") > 0);
         }
 
         // 0.2 与 0.2.0 是同一个版本，写法不同不该判成"有更新"。
         private static void VersionPrefixAndPrereleaseAreNormalized()
         {
-            Equal(0, UpdateCheck.Compare("0.2.0", "v0.2.0-beta.1"));
-            AssertTrue(UpdateCheck.Compare("0.2.0", "v0.2.1-rc1") < 0);
-            Equal(0, UpdateCheck.Compare("0.2", "v0.2.0"));
-            AssertTrue(UpdateCheck.Compare("0.2", "v0.2.1") < 0);
+            Equal(0, VersionNumber.Compare("0.2.0", "v0.2.0-beta.1"));
+            AssertTrue(VersionNumber.Compare("0.2.0", "v0.2.1-rc1") < 0);
+            Equal(0, VersionNumber.Compare("0.2", "v0.2.0"));
+            AssertTrue(VersionNumber.Compare("0.2", "v0.2.1") < 0);
         }
 
         private static void ReleaseTagIsParsed()
@@ -272,13 +273,13 @@ namespace WindowResizerTests
         private static void DimensionParserRejectsOutOfRange()
         {
             int v;
-            AssertTrue(!UiStateLogic.TryParseDimension("0", out v));
-            AssertTrue(!UiStateLogic.TryParseDimension("10001", out v));
-            AssertTrue(!UiStateLogic.TryParseDimension("-1", out v));
-            AssertTrue(!UiStateLogic.TryParseDimension("72.5", out v));
-            AssertTrue(!UiStateLogic.TryParseDimension("1e3", out v));
-            AssertTrue(UiStateLogic.TryParseDimension("10000", out v) && v == 10000);
-            AssertTrue(UiStateLogic.TryParseDimension("1", out v) && v == 1);
+            AssertTrue(!DimensionRules.TryParse("0", out v));
+            AssertTrue(!DimensionRules.TryParse("10001", out v));
+            AssertTrue(!DimensionRules.TryParse("-1", out v));
+            AssertTrue(!DimensionRules.TryParse("72.5", out v));
+            AssertTrue(!DimensionRules.TryParse("1e3", out v));
+            AssertTrue(DimensionRules.TryParse("10000", out v) && v == 10000);
+            AssertTrue(DimensionRules.TryParse("1", out v) && v == 1);
         }
 
         private static void EaseOutEndpointsAndMonotonic()

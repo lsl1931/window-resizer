@@ -11,6 +11,7 @@ using System.IO;
 using System.Net;
 using System.Reflection;
 using System.Windows.Forms;
+using WindowResizer.Domain;
 
 [assembly: AssemblyTitle("WindowResizer")]
 [assembly: AssemblyDescription("窗口分辨率与居中工具")]
@@ -19,84 +20,12 @@ using System.Windows.Forms;
 
 namespace WindowResizer
 {
-    public static class Geometry
-    {
-        public static Size Fit43(Rectangle area, int margin = 16)
-        {
-            int height = (area.Height - margin * 2) & ~1;
-            int width = (height * 4 / 3) & ~1;
-            int maxWidth = (area.Width - margin * 2) & ~1;
-            if (width > maxWidth)
-            {
-                width = maxWidth;
-                height = (width * 3 / 4) & ~1;
-            }
-            return new Size(width, height);
-        }
-
-        public static Rectangle CenterIn(Rectangle area, Rectangle window)
-        {
-            int x = area.Left + (area.Width - window.Width) / 2;
-            int y = area.Top + (area.Height - window.Height) / 2;
-            return new Rectangle(Math.Max(area.Left, x), Math.Max(area.Top, y),
-                window.Width, window.Height);
-        }
-
-        public static Rectangle TargetRect(Rectangle area, Rectangle window,
-            int width, int height, bool center)
-        {
-            Rectangle sized = new Rectangle(window.Left, window.Top, width, height);
-            return center ? CenterIn(area, sized) : sized;
-        }
-
-        public static bool ExceedsWorkArea(Rectangle area, int width, int height)
-        {
-            return width > area.Width || height > area.Height;
-        }
-    }
-
     public static class UpdateCheck
     {
         public const string CurrentVersion = BuildInfo.CurrentVersion;
         public const string LatestReleaseUrl =
             "https://api.github.com/repos/lsl1931/window-resizer/releases/latest";
         public const string ExpectedAssetPrefix = "WindowResizer-Setup-";
-
-        // 返回 0 表示相同，>0 表示 remote 更新，<0 表示 current 更新
-        public static int Compare(string current, string remote)
-        {
-            if (string.IsNullOrEmpty(remote)) return 0;
-            long left = ToNumber(Normalize(current));
-            long right = ToNumber(Normalize(remote));
-            if (left == right) return 0;
-            return left > right ? 1 : -1;
-        }
-
-        public static string Normalize(string version)
-        {
-            if (string.IsNullOrEmpty(version)) return "0";
-            string text = version.Trim();
-            if (text.StartsWith("v", StringComparison.OrdinalIgnoreCase)) text = text.Substring(1);
-            int cut = text.IndexOfAny(new char[] { '-', '+', ' ' });
-            if (cut >= 0) text = text.Substring(0, cut);
-            return text.Length == 0 ? "0" : text;
-        }
-
-        // 固定按 4 段展开，段数不足时高位补 0：
-        // 0.2 -> 0,0,2,0；0.2.0 -> 0,0,2,0。两者相同，
-        // 但 0.2 比 0.2.1 小，能正确反映"更新"。
-        private static long ToNumber(string version)
-        {
-            string[] parts = version.Split('.');
-            long value = 0;
-            for (int i = 0; i < 4; i++)
-            {
-                int part = 0;
-                if (i < parts.Length && !int.TryParse(parts[i], out part)) part = 0;
-                value = value * 1000 + part;
-            }
-            return value;
-        }
     }
 
     internal static class UpdateService
@@ -738,7 +667,7 @@ namespace WindowResizer
         public string CenterHelpText = "保持窗口当前位置；需要居中时再打开。";
     }
 
-    // 纯状态推导：输入校验与动作结果严格分离，保证输入非法时一定报错、输入恢复合法后绝不残留错误。
+    // 界面状态映射：是否允许、是否超尺寸和输入错误类型由 Domain 判断，这里负责翻译成文字和颜色。
     internal static class UiStateLogic
     {
         public const string InvalidDimensionMessage = "宽度和高度需为 1–10000 之间的整数";
@@ -748,21 +677,20 @@ namespace WindowResizer
             string actionMessage, bool actionIsError)
         {
             UiSnapshot snap = new UiSnapshot();
-            snap.Selected = hasSelection;
-            snap.CenterChecked = centerChecked;
-            snap.CenterHelpText = !hasSelection
+            WindowAdjustmentDecision decision = WindowAdjustmentRules.Evaluate(
+                hasSelection, widthText, heightText, workAreaWidth, workAreaHeight, centerChecked);
+            int width = decision.Width;
+            int height = decision.Height;
+            snap.Selected = decision.HasSelection;
+            snap.CenterChecked = decision.CenterAfterResize;
+            snap.CenterHelpText = !decision.HasSelection
                 ? "选择窗口后，可选择是否居中。"
-                : (centerChecked
+                : (decision.CenterAfterResize
                     ? "调整尺寸后，把窗口放到当前屏幕中央。"
                     : "保持窗口当前位置；需要居中时再打开。");
 
-            int width = 0;
-            int height = 0;
-            bool validInput = TryParseDimension(widthText, out width) &&
-                              TryParseDimension(heightText, out height);
-
             // 1. 未选择窗口
-            if (!hasSelection)
+            if (decision.Issue == WindowAdjustmentIssue.NoSelection)
             {
                 snap.CanApply = false;
                 snap.ApplyText = "应用分辨率";
@@ -783,7 +711,7 @@ namespace WindowResizer
             }
 
             // 2. 已选择但输入非法：优先级最高，永远显示输入错误，绝不让位给旧动作消息
-            if (!validInput)
+            if (decision.Issue == WindowAdjustmentIssue.InvalidDimensions)
             {
                 snap.CanApply = false;
                 snap.ApplyText = "应用分辨率";
@@ -795,10 +723,10 @@ namespace WindowResizer
             }
 
             // 3. 已选择且输入合法
-            snap.Oversize = Geometry.ExceedsWorkArea(
-                new Rectangle(0, 0, workAreaWidth, workAreaHeight), width, height);
-            snap.CanApply = true;
-            snap.ApplyText = "应用 " + width + " × " + height + (centerChecked ? " 并居中" : "");
+            snap.Oversize = decision.Oversize;
+            snap.CanApply = decision.CanApply;
+            snap.ApplyText = "应用 " + width + " × " + height +
+                (decision.CenterAfterResize ? " 并居中" : "");
 
             if (snap.Oversize)
             {
@@ -817,7 +745,8 @@ namespace WindowResizer
                 actionMessage.IndexOf("1–10000", StringComparison.Ordinal) >= 0;
             if (staleInputError)
             {
-                snap.StatusText = "目标 " + width + " × " + height + (centerChecked ? "，应用后居中" : "，保持当前位置");
+                snap.StatusText = "目标 " + width + " × " + height +
+                    (decision.CenterAfterResize ? "，应用后居中" : "，保持当前位置");
                 SetStatusError(snap, false);
                 snap.StatusDotColor = snap.Oversize ? Palette.Muted : Palette.Success;
             }
@@ -835,7 +764,8 @@ namespace WindowResizer
             }
             else
             {
-                snap.StatusText = "目标 " + width + " × " + height + (centerChecked ? "，应用后居中" : "，保持当前位置");
+                snap.StatusText = "目标 " + width + " × " + height +
+                    (decision.CenterAfterResize ? "，应用后居中" : "，保持当前位置");
                 SetStatusError(snap, false);
                 snap.StatusDotColor = snap.Oversize ? Palette.Muted : Palette.Success;
             }
@@ -849,18 +779,6 @@ namespace WindowResizer
             if (error) snap.StatusDotColor = Palette.Error;
         }
 
-        internal static bool TryParseDimension(string text, out int value)
-        {
-            value = 0;
-            if (string.IsNullOrEmpty(text)) return false;
-            string trimmed = text.Trim();
-            if (trimmed.Length == 0) return false;
-            for (int i = 0; i < trimmed.Length; i++)
-            {
-                if (trimmed[i] < '0' || trimmed[i] > '9') return false;
-            }
-            return int.TryParse(trimmed, out value) && value >= 1 && value <= 10000;
-        }
     }
 
     // 纯数学插值：保证缓动两端精确为 0/1、动画中途打断时按当前进度连续改向。
@@ -3665,8 +3583,8 @@ namespace WindowResizer
         {
             width = 0;
             height = 0;
-            return UiStateLogic.TryParseDimension(widthText, out width) &&
-                   UiStateLogic.TryParseDimension(heightText, out height);
+            return DimensionRules.TryParse(widthText, out width) &&
+                   DimensionRules.TryParse(heightText, out height);
         }
 
         private bool TryReadDimensions(out int width, out int height)
@@ -3696,7 +3614,7 @@ namespace WindowResizer
             Native.RestoreForAction(item.Handle);
             Rectangle bounds = Native.WindowBounds(item.Handle);
             Rectangle area = Native.WorkArea(item.Handle);
-            Rectangle target = Geometry.TargetRect(area, bounds, width, height, centerCheck.Checked);
+            Rectangle target = WindowGeometry.TargetRect(area, bounds, width, height, centerCheck.Checked);
             if (!Native.Move(item.Handle, target))
             {
                 SetStatus(Native.LastMoveError == 5 ? "权限不足：请以管理员身份运行后再调整" : "调整失败，窗口可能已关闭", true);
@@ -3754,7 +3672,7 @@ namespace WindowResizer
             Native.RestoreForAction(item.Handle);
             Rectangle bounds = Native.WindowBounds(item.Handle);
             Rectangle area = Native.WorkArea(item.Handle);
-            Rectangle target = Geometry.CenterIn(area, bounds);
+            Rectangle target = WindowGeometry.CenterIn(area, bounds);
             if (!Native.Move(item.Handle, target))
             {
                 SetStatus(Native.LastMoveError == 5 ? "权限不足：请以管理员身份运行后再调整" : "居中失败，窗口可能已关闭", true);
@@ -3808,7 +3726,7 @@ namespace WindowResizer
                 SetStatus("检查更新失败：返回内容无法解析", true);
                 return;
             }
-            if (UpdateCheck.Compare(UpdateCheck.CurrentVersion, tag) >= 0)
+            if (VersionNumber.Compare(UpdateCheck.CurrentVersion, tag) >= 0)
             {
                 SetStatus("当前已是最新版本 v" + UpdateCheck.CurrentVersion, false);
                 return;

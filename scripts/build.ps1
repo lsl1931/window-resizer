@@ -8,8 +8,10 @@ $dist = Join-Path $root 'dist'
 $tests = Join-Path $dist 'tests'
 $generated = Join-Path $root 'obj\generated'
 $versionSource = Join-Path $generated 'VersionInfo.g.cs'
-$source = Join-Path $root 'src\WindowResizer.cs'
+$sourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -Filter '*.cs' -File | Sort-Object FullName | ForEach-Object { $_.FullName })
+$domainSourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Domain') -Filter '*.cs' -File | Sort-Object FullName | ForEach-Object { $_.FullName })
 $testSource = Join-Path $root 'tests\GeometryTests.cs'
+$domainTestSource = Join-Path $root 'tests\DomainRulesTests.cs'
 New-Item -ItemType Directory -Path $dist,$tests,$generated -Force | Out-Null
 
 $assemblyVersion = "$($version).0"
@@ -30,8 +32,14 @@ namespace WindowResizer
 Set-Content -LiteralPath $versionSource -Value $versionSourceText -Encoding ASCII
 
 if (-not $SkipTests) {
+    $domainTestExe = Join-Path $tests 'WindowResizer.DomainTests.exe'
+    & $csc /nologo /target:exe /platform:x64 /define:TEST /reference:System.Drawing.dll /out:$domainTestExe $domainSourceFiles $domainTestSource
+    if ($LASTEXITCODE -ne 0) { throw 'Domain test compilation failed.' }
+    & $domainTestExe
+    if ($LASTEXITCODE -ne 0) { throw 'Domain test failed.' }
+
     $testExe = Join-Path $tests 'WindowResizer.Tests.exe'
-    & $csc /nologo /target:exe /platform:x64 /define:TEST /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:$testExe $source $versionSource $testSource
+    & $csc /nologo /target:exe /platform:x64 /define:TEST /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:$testExe $sourceFiles $versionSource $testSource
     if ($LASTEXITCODE -ne 0) { throw '测试编译失败' }
     & $testExe
     if ($LASTEXITCODE -ne 0) { throw '测试失败' }
@@ -40,6 +48,6 @@ if (-not $SkipTests) {
 $exe = Join-Path $dist 'WindowResizer.exe'
 $icon = '/win32icon:' + (Join-Path $root 'assets\icon.ico')
 $manifest = '/win32manifest:' + (Join-Path $root 'src\WindowResizer.manifest')
-& $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- $icon $manifest /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:$exe $source $versionSource
+& $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- $icon $manifest /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:$exe $sourceFiles $versionSource
 if ($LASTEXITCODE -ne 0) { throw '程序编译失败' }
 Get-Item -LiteralPath $exe | Select-Object FullName,Length,LastWriteTime | Format-List

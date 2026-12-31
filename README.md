@@ -53,9 +53,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-installer.ps
 ## 项目结构
 
 - `version.txt`：版本号的唯一来源；构建、安装包和发布流程都从这里读取。
-- `src/WindowResizer.cs`：单文件 WinForms 程序。
+- `src/WindowResizer.cs`：WinForms 界面与操作流程。
+- `src/Domain/`：尺寸计算、输入范围、应用判断和版本比较等纯规则。
 - `src/WindowResizer.manifest`：声明管理员权限，用于操作全屏游戏窗口。
-- `tests/GeometryTests.cs`：尺寸和位置计算测试。
+- `tests/GeometryTests.cs`：界面规则、更新辅助和控件回归测试。
+- `tests/DomainRulesTests.cs`：不依赖 WinForms 的纯规则测试。
 - `assets/logo.svg`：Logo 矢量源文件。
 - `assets/logo.png`：Logo 预览图。
 - `assets/icon.ico`：Windows 多尺寸图标。
