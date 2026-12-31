@@ -3,7 +3,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using WindowResizer;
+using WindowResizer.Application.WindowAdjustment;
 using WindowResizer.Domain;
+using WindowResizer.Platform.Windows;
 
 namespace WindowResizerTests
 {
@@ -426,7 +428,8 @@ namespace WindowResizerTests
                 view.Size = new Size(320, 200);
                 view.ItemHeight = 60;
                 for (int i = 0; i < 5; i++)
-                    view.AddItem(new WindowItem(new IntPtr(i + 1), "W" + i, "p.exe", 800, 600, ""));
+                view.AddItem(new WindowItem(new WindowSnapshot(
+                    new IntPtr(i + 1), "W" + i, "p.exe", 800, 600, ""), null));
                 Equal(0, view.IndexFromPoint(new Point(10, 0)));
                 Equal(1, view.IndexFromPoint(new Point(10, 61)));
                 Equal(3, view.IndexFromPoint(new Point(10, 199)));
@@ -441,9 +444,12 @@ namespace WindowResizerTests
             {
                 view.Size = new Size(320, 200);
                 view.ItemHeight = 60;
-                view.AddItem(new WindowItem(new IntPtr(1), "Alpha", "a.exe", 800, 600, ""));
-                view.AddItem(new WindowItem(new IntPtr(2), "Beta", "b.exe", 800, 600, ""));
-                view.AddItem(new WindowItem(new IntPtr(3), "Gamma", "c.exe", 800, 600, ""));
+                view.AddItem(new WindowItem(new WindowSnapshot(
+                    new IntPtr(1), "Alpha", "a.exe", 800, 600, ""), null));
+                view.AddItem(new WindowItem(new WindowSnapshot(
+                    new IntPtr(2), "Beta", "b.exe", 800, 600, ""), null));
+                view.AddItem(new WindowItem(new WindowSnapshot(
+                    new IntPtr(3), "Gamma", "c.exe", 800, 600, ""), null));
                 int changes = 0;
                 view.SelectedIndexChanged += delegate { changes++; };
                 Equal(-1, view.SelectedIndex);
@@ -478,12 +484,13 @@ namespace WindowResizerTests
                 AssertTrue(window.WindowState == FormWindowState.Maximized);
 
                 // 选中窗口时读取当前矩形：必须保持最大化状态不变
-                Rectangle bounds = Native.WindowBounds(window.Handle);
+                Win32WindowSystem system = new Win32WindowSystem();
+                Rectangle bounds = system.WindowBounds(window.Handle);
                 AssertTrue(bounds.Width > 0 && bounds.Height > 0);
                 AssertTrue(window.WindowState == FormWindowState.Maximized);
 
                 // 只有真正执行动作时才会按需还原
-                Native.RestoreForAction(window.Handle);
+                system.RestoreForAction(window.Handle);
                 Application.DoEvents();
                 AssertTrue(window.WindowState == FormWindowState.Normal);
             }

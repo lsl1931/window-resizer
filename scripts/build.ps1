@@ -10,8 +10,10 @@ $generated = Join-Path $root 'obj\generated'
 $versionSource = Join-Path $generated 'VersionInfo.g.cs'
 $sourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -Filter '*.cs' -File | Sort-Object FullName | ForEach-Object { $_.FullName })
 $domainSourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Domain') -Filter '*.cs' -File | Sort-Object FullName | ForEach-Object { $_.FullName })
+$applicationSourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Application') -Filter '*.cs' -File -Recurse | Sort-Object FullName | ForEach-Object { $_.FullName })
 $testSource = Join-Path $root 'tests\GeometryTests.cs'
 $domainTestSource = Join-Path $root 'tests\DomainRulesTests.cs'
+$applicationTestSource = Join-Path $root 'tests\WindowApplicationTests.cs'
 New-Item -ItemType Directory -Path $dist,$tests,$generated -Force | Out-Null
 
 $assemblyVersion = "$($version).0"
@@ -37,6 +39,12 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw 'Domain test compilation failed.' }
     & $domainTestExe
     if ($LASTEXITCODE -ne 0) { throw 'Domain test failed.' }
+
+    $applicationTestExe = Join-Path $tests 'WindowResizer.ApplicationTests.exe'
+    & $csc /nologo /target:exe /platform:x64 /define:TEST /reference:System.Drawing.dll /out:$applicationTestExe $domainSourceFiles $applicationSourceFiles $applicationTestSource
+    if ($LASTEXITCODE -ne 0) { throw 'Application test compilation failed.' }
+    & $applicationTestExe
+    if ($LASTEXITCODE -ne 0) { throw 'Application test failed.' }
 
     $testExe = Join-Path $tests 'WindowResizer.Tests.exe'
     & $csc /nologo /target:exe /platform:x64 /define:TEST /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:$testExe $sourceFiles $versionSource $testSource

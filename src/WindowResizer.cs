@@ -11,7 +11,11 @@ using System.IO;
 using System.Net;
 using System.Reflection;
 using System.Windows.Forms;
+using WindowResizer.Application.Ports;
+using WindowResizer.Application.WindowAdjustment;
 using WindowResizer.Domain;
+using WindowResizer.Platform.Windows;
+using FormsApplication = System.Windows.Forms.Application;
 
 [assembly: AssemblyTitle("WindowResizer")]
 [assembly: AssemblyDescription("窗口分辨率与居中工具")]
@@ -349,24 +353,23 @@ namespace WindowResizer
 
     internal sealed class WindowItem
     {
-        public readonly IntPtr Handle;
-        public readonly string Title;
-        public readonly string ProcessName;
-        public readonly string ExecutablePath;
-        public readonly int Width;
-        public readonly int Height;
+        private readonly WindowSnapshot snapshot;
+        private readonly IWindowIconSource iconSource;
         private Image cachedIcon;
         private bool iconLoaded;
 
-        public WindowItem(IntPtr handle, string title, string processName, int width, int height, string executablePath)
+        public WindowItem(WindowSnapshot snapshot, IWindowIconSource iconSource)
         {
-            Handle = handle;
-            Title = title;
-            ProcessName = processName;
-            Width = width;
-            Height = height;
-            ExecutablePath = executablePath ?? "";
+            this.snapshot = snapshot;
+            this.iconSource = iconSource;
         }
+
+        public IntPtr Handle { get { return snapshot.Handle; } }
+        public string Title { get { return snapshot.Title; } }
+        public string ProcessName { get { return snapshot.ProcessName; } }
+        public string ExecutablePath { get { return snapshot.ExecutablePath; } }
+        public int Width { get { return snapshot.Width; } }
+        public int Height { get { return snapshot.Height; } }
 
         public Image IconImage
         {
@@ -375,9 +378,10 @@ namespace WindowResizer
                 if (!iconLoaded)
                 {
                     iconLoaded = true;
-                    Image img = IconCache.ForFile(ExecutablePath);
+                    if (iconSource == null) return null;
+                    Image img = iconSource.ForFile(ExecutablePath);
                     if (img == null && !string.IsNullOrEmpty(ProcessName))
-                        img = IconCache.ForFileName(ProcessName);
+                        img = iconSource.ForFileName(ProcessName);
                     cachedIcon = img;
                 }
                 return cachedIcon;
@@ -386,160 +390,6 @@ namespace WindowResizer
 
         public string SizeText { get { return Width + "×" + Height; } }
         public override string ToString() { return Title; }
-    }
-
-    internal static class Native
-    {
-        internal static int LastMoveError;
-        private const int GWL_EXSTYLE = -20;
-        private const int WS_EX_TOOLWINDOW = 0x80;
-        private const uint WM_NULL = 0;
-        private const uint SMTO_ABORTIFHUNG = 2;
-        private const uint SWP_NOZORDER = 4;
-        private const uint SWP_NOACTIVATE = 0x10;
-        private const int SW_RESTORE = 9;
-        private const int DWMWA_CLOAKED = 14;
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct RECT { public int Left, Top, Right, Bottom; }
-
-        private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
-
-        [DllImport("user32.dll")]
-        private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
-        [DllImport("user32.dll")]
-        private static extern bool IsWindow(IntPtr hwnd);
-        [DllImport("user32.dll")]
-        private static extern bool IsWindowVisible(IntPtr hwnd);
-        [DllImport("user32.dll")]
-        private static extern int GetWindowTextLength(IntPtr hwnd);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maxCount);
-        [DllImport("user32.dll")]
-        private static extern int GetWindowLong(IntPtr hwnd, int index);
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetShellWindow();
-        [DllImport("user32.dll")]
-        private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
-        [DllImport("user32.dll")]
-        private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
-        [DllImport("user32.dll")]
-        private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wParam,
-            IntPtr lParam, uint flags, uint timeout, out IntPtr result);
-        [DllImport("user32.dll")]
-        private static extern bool IsIconic(IntPtr hwnd);
-        [DllImport("user32.dll")]
-        private static extern bool IsZoomed(IntPtr hwnd);
-        [DllImport("user32.dll")]
-        private static extern bool ShowWindow(IntPtr hwnd, int command);
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y,
-            int width, int height, uint flags);
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute,
-            out int value, int size);
-        [DllImport("user32.dll")]
-        private static extern bool SetProcessDPIAware();
-        [DllImport("user32.dll")]
-        private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
-
-        internal static void EnableDpiAwareness()
-        {
-            // 优先 PerMonitorV2（Win10 1703+），跨屏拖动时按显示器缩放；失败回退系统 DPI 感知。
-            try
-            {
-                if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
-            }
-            catch { }
-            try { SetProcessDPIAware(); } catch { }
-        }
-
-        internal static List<WindowItem> EnumerateWindows(IntPtr ownWindow)
-        {
-            List<WindowItem> result = new List<WindowItem>();
-            IntPtr shell = GetShellWindow();
-            EnumWindows(delegate(IntPtr hwnd, IntPtr unused)
-            {
-                if (hwnd == ownWindow || hwnd == shell || !IsWindowVisible(hwnd)) return true;
-                int length = GetWindowTextLength(hwnd);
-                if (length == 0 || (GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0)
-                    return true;
-                if (IsCloaked(hwnd)) return true;
-                RECT rect;
-                if (!GetWindowRect(hwnd, out rect)) return true;
-                if (rect.Right - rect.Left < 120 || rect.Bottom - rect.Top < 80) return true;
-                StringBuilder title = new StringBuilder(length + 1);
-                GetWindowText(hwnd, title, title.Capacity);
-                string processName = "";
-                string exePath = "";
-                uint processId;
-                GetWindowThreadProcessId(hwnd, out processId);
-                try
-                {
-                    Process p = Process.GetProcessById((int)processId);
-                    processName = p.ProcessName + ".exe";
-                    try { exePath = p.MainModule != null ? p.MainModule.FileName : ""; }
-                    catch { }
-                }
-                catch { }
-                result.Add(new WindowItem(hwnd, title.ToString(), processName,
-                    rect.Right - rect.Left, rect.Bottom - rect.Top, exePath));
-                return true;
-            }, IntPtr.Zero);
-            return result;
-        }
-
-        internal static Rectangle WorkArea(IntPtr hwnd)
-        {
-            return Screen.FromHandle(hwnd).WorkingArea;
-        }
-
-        internal static bool IsResponsive(IntPtr hwnd)
-        {
-            IntPtr result;
-            return SendMessageTimeout(hwnd, WM_NULL, IntPtr.Zero, IntPtr.Zero,
-                SMTO_ABORTIFHUNG, 400, out result) != IntPtr.Zero;
-        }
-
-        internal static bool WindowExists(IntPtr hwnd)
-        {
-            return IsWindow(hwnd);
-        }
-
-        // 纯读取：只查询当前窗口矩形，绝不改变窗口的最大化/最小化/还原状态。
-        // 选中窗口、刷新尺寸显示时必须用这个，否则只是点选就会把已最大化的窗口还原变小。
-        internal static Rectangle WindowBounds(IntPtr hwnd)
-        {
-            RECT rect;
-            GetWindowRect(hwnd, out rect);
-            return Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
-        }
-
-        // 仅在用户明确点击“应用”或“仅居中”时调用：把最大化/最小化的窗口还原后再调整尺寸和位置。
-        internal static void RestoreForAction(IntPtr hwnd)
-        {
-            if (IsIconic(hwnd) || IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE);
-        }
-
-        internal static bool Move(IntPtr hwnd, Rectangle target)
-        {
-            LastMoveError = 0;
-            bool moved = SetWindowPos(hwnd, IntPtr.Zero, target.Left, target.Top,
-                target.Width, target.Height, SWP_NOZORDER | SWP_NOACTIVATE);
-            if (!moved) LastMoveError = Marshal.GetLastWin32Error();
-            return moved;
-        }
-
-        private static bool IsCloaked(IntPtr hwnd)
-        {
-            try
-            {
-                int value;
-                return DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out value, sizeof(int)) == 0
-                    && value != 0;
-            }
-            catch { return false; }
-        }
     }
     internal static class Palette
     {
@@ -1974,91 +1824,6 @@ namespace WindowResizer
     }
 
 
-    internal static class IconCache
-    {
-        private static readonly Dictionary<string, Image> cache = new Dictionary<string, Image>(StringComparer.OrdinalIgnoreCase);
-        private static readonly object sync = new object();
-
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-        private static extern IntPtr SHGetFileInfo(string pszPath, uint dwFileAttributes,
-            ref SHFILEINFO psfi, uint cbFileInfo, uint uFlags);
-
-        [DllImport("user32.dll")]
-        private static extern bool DestroyIcon(IntPtr hIcon);
-
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        private struct SHFILEINFO
-        {
-            public IntPtr hIcon;
-            public int iIcon;
-            public uint dwAttributes;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szDisplayName;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
-        }
-
-        private const uint SHGFI_ICON = 0x100;
-        private const uint SHGFI_LARGEICON = 0x0;
-        private const uint SHGFI_USEFILEATTRIBUTES = 0x10;
-        private const uint FILE_ATTRIBUTE_NORMAL = 0x80;
-
-        public static Image ForFile(string exePath)
-        {
-            return GetCached(exePath, false);
-        }
-
-        public static Image ForFileName(string fileName)
-        {
-            if (string.IsNullOrEmpty(fileName)) return null;
-            return GetCached("attr:" + fileName.ToLowerInvariant(), true, fileName);
-        }
-
-        private static Image GetCached(string key, bool useAttr, string lookupName = null)
-        {
-            string path = lookupName ?? key;
-            if (string.IsNullOrEmpty(path)) return null;
-            lock (sync)
-            {
-                Image found;
-                if (cache.TryGetValue(key, out found)) return found;
-                Image icon = LoadLargeIcon(path, useAttr);
-                cache[key] = icon;
-                return icon;
-            }
-        }
-
-        private static Image LoadLargeIcon(string path, bool useAttr)
-        {
-            try
-            {
-                SHFILEINFO info = new SHFILEINFO();
-                uint flags = SHGFI_ICON | SHGFI_LARGEICON | (useAttr ? SHGFI_USEFILEATTRIBUTES : 0u);
-                IntPtr result = SHGetFileInfo(path, FILE_ATTRIBUTE_NORMAL, ref info,
-                    (uint)Marshal.SizeOf(typeof(SHFILEINFO)), flags);
-                if (result != IntPtr.Zero && info.hIcon != IntPtr.Zero)
-                {
-                    try
-                    {
-                        using (Icon ico = Icon.FromHandle(info.hIcon))
-                            return new Bitmap(ico.ToBitmap(), new Size(32, 32));
-                    }
-                    finally { DestroyIcon(info.hIcon); }
-                }
-            }
-            catch { }
-            return null;
-        }
-
-        public static void Clear()
-        {
-            lock (sync)
-            {
-                foreach (KeyValuePair<string, Image> pair in cache)
-                    if (pair.Value != null) pair.Value.Dispose();
-                cache.Clear();
-            }
-        }
-    }
-
     internal static class Ui
     {
         public static Font Font(float size, FontStyle style = FontStyle.Regular)
@@ -2610,6 +2375,8 @@ namespace WindowResizer
 
     internal sealed class MainForm : Form
     {
+        private readonly WindowAdjustmentService windowService;
+        private readonly IWindowIconSource iconSource;
         private static readonly Size[] Presets43 =
         {
             new Size(1920, 1440), new Size(1600, 1200), new Size(1280, 960)
@@ -2664,8 +2431,10 @@ namespace WindowResizer
         private Font itemPillFont = Ui.Font(8.8F);
         private Font iconFallbackFont = Ui.Font(10F, FontStyle.Bold);
 
-        internal MainForm()
+        internal MainForm(WindowAdjustmentService windowService, IWindowIconSource iconSource)
         {
+            this.windowService = windowService;
+            this.iconSource = iconSource;
             Text = "窗口分辨率助手";
             ClientSize = new Size(1040, 676);
             MinimumSize = new Size(920, 640);
@@ -2688,7 +2457,7 @@ namespace WindowResizer
             ownedFonts.Add(itemSubFont);
             ownedFonts.Add(itemPillFont);
             ownedFonts.Add(iconFallbackFont);
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            try { Icon = Icon.ExtractAssociatedIcon(FormsApplication.ExecutablePath); } catch { }
 
             TableLayoutPanel root = new TableLayoutPanel();
             root.Dock = DockStyle.Fill;
@@ -2765,7 +2534,7 @@ namespace WindowResizer
             FormClosed += delegate
             {
                 foreach (Font f in ownedFonts) f.Dispose();
-                IconCache.Clear();
+                iconSource.Clear();
             };
             SetSelected(false);
         }
@@ -2830,7 +2599,7 @@ namespace WindowResizer
             icon.Margin = new Padding(0, 0, 12, 0);
             try
             {
-                using (Icon appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
+                using (Icon appIcon = Icon.ExtractAssociatedIcon(FormsApplication.ExecutablePath))
                     if (appIcon != null) icon.Image = appIcon.ToBitmap();
             }
             catch { }
@@ -3428,7 +3197,10 @@ namespace WindowResizer
         private void RefreshWindows(bool announce)
         {
             IntPtr previous = selectedHandle;
-            List<WindowItem> items = Native.EnumerateWindows(Handle);
+            IList<WindowSnapshot> snapshots = windowService.EnumerateWindows(Handle);
+            List<WindowItem> items = new List<WindowItem>();
+            foreach (WindowSnapshot snapshot in snapshots)
+                items.Add(new WindowItem(snapshot, iconSource));
             // 预填充图标缓存，避免绘制时重复查找
             foreach (WindowItem item in items) { Image unused = item.IconImage; }
             windowList.BeginUpdate();
@@ -3497,14 +3269,14 @@ namespace WindowResizer
                 KickListAnimation();
                 return;
             }
-            if (!Native.WindowExists(item.Handle) || !Native.IsResponsive(item.Handle))
+            if (!windowService.IsWindowUsable(item.Handle))
             {
                 selectedHandle = IntPtr.Zero;
                 RefreshWindows(true);
                 return;
             }
             selectedHandle = item.Handle;
-            Rectangle bounds = Native.WindowBounds(item.Handle);
+            Rectangle bounds = windowService.WindowBounds(item.Handle);
             FitPill(currentSizeLabel, "当前 " + bounds.Width + " × " + bounds.Height);
             updatingInputs = true;
             widthInput.Text = Math.Max(1, Math.Min(10000, bounds.Width)).ToString();
@@ -3551,10 +3323,13 @@ namespace WindowResizer
         private void ApplyResolvedState()
         {
             WindowItem item = windowList.SelectedItem as WindowItem;
-            bool hasSelection = item != null && selectedHandle != IntPtr.Zero && Native.WindowExists(selectedHandle);
+            bool hasSelection = item != null && selectedHandle != IntPtr.Zero &&
+                windowService.WindowExists(selectedHandle);
             SetSelected(hasSelection);
 
-            Rectangle area = hasSelection ? Native.WorkArea(selectedHandle) : new Rectangle(0, 0, 1920, 1080);
+            Rectangle area = hasSelection
+                ? windowService.WorkArea(selectedHandle)
+                : new Rectangle(0, 0, 1920, 1080);
             UiSnapshot snap = UiStateLogic.Resolve(
                 hasSelection, widthInput.Text, heightInput.Text, area.Width, area.Height,
                 centerCheck.Checked, actionMessage, actionIsError);
@@ -3597,8 +3372,7 @@ namespace WindowResizer
         private void ApplyResolution()
         {
             WindowItem item = windowList.SelectedItem as WindowItem;
-            if (item == null || !Native.WindowExists(item.Handle) ||
-                !Native.IsResponsive(item.Handle))
+            if (item == null || !windowService.IsWindowUsable(item.Handle))
             {
                 RefreshWindows(true);
                 SetStatus("所选窗口已关闭或无响应，请重新选择", true);
@@ -3611,16 +3385,24 @@ namespace WindowResizer
                 SetStatus("宽度和高度需为 1–10000 之间的整数", true);
                 return;
             }
-            Native.RestoreForAction(item.Handle);
-            Rectangle bounds = Native.WindowBounds(item.Handle);
-            Rectangle area = Native.WorkArea(item.Handle);
-            Rectangle target = WindowGeometry.TargetRect(area, bounds, width, height, centerCheck.Checked);
-            if (!Native.Move(item.Handle, target))
+            WindowActionOutcome outcome = windowService.ApplyResolution(
+                item.Handle, width, height, centerCheck.Checked);
+            if (outcome.Status != WindowActionStatus.Success)
             {
-                SetStatus(Native.LastMoveError == 5 ? "权限不足：请以管理员身份运行后再调整" : "调整失败，窗口可能已关闭", true);
+                if (outcome.Status == WindowActionStatus.WindowUnavailable)
+                {
+                    RefreshWindows(true);
+                    SetStatus("所选窗口已关闭或无响应，请重新选择", true);
+                }
+                else
+                {
+                    SetStatus(outcome.Status == WindowActionStatus.PermissionDenied
+                        ? "权限不足：请以管理员身份运行后再调整"
+                        : "调整失败，窗口可能已关闭", true);
+                }
                 return;
             }
-            Rectangle after = Native.WindowBounds(item.Handle);
+            Rectangle after = outcome.BoundsAfter;
             FitPill(currentSizeLabel, "当前 " + after.Width + " × " + after.Height);
             updatingInputs = true;
             widthInput.Text = after.Width.ToString();
@@ -3647,7 +3429,9 @@ namespace WindowResizer
                 WindowItem old = windowList.Items[i] as WindowItem;
                 if (old != null && old.Handle == handle)
                 {
-                    WindowItem fresh = new WindowItem(old.Handle, old.Title, old.ProcessName, after.Width, after.Height, old.ExecutablePath);
+                    WindowSnapshot snapshot = new WindowSnapshot(old.Handle, old.Title,
+                        old.ProcessName, after.Width, after.Height, old.ExecutablePath);
+                    WindowItem fresh = new WindowItem(snapshot, iconSource);
                     int selected = windowList.SelectedIndex;
                     replacingSnapshot = true;
                     windowList.ReplaceItem(i, fresh);
@@ -3663,19 +3447,26 @@ namespace WindowResizer
         {
             WindowItem item = windowList.SelectedItem as WindowItem;
             if (item == null) return;
-            if (!Native.WindowExists(item.Handle) || !Native.IsResponsive(item.Handle))
+            if (!windowService.IsWindowUsable(item.Handle))
             {
                 RefreshWindows(true);
                 SetStatus("所选窗口已关闭或无响应，请重新选择", true);
                 return;
             }
-            Native.RestoreForAction(item.Handle);
-            Rectangle bounds = Native.WindowBounds(item.Handle);
-            Rectangle area = Native.WorkArea(item.Handle);
-            Rectangle target = WindowGeometry.CenterIn(area, bounds);
-            if (!Native.Move(item.Handle, target))
+            WindowActionOutcome outcome = windowService.CenterWindow(item.Handle);
+            if (outcome.Status != WindowActionStatus.Success)
             {
-                SetStatus(Native.LastMoveError == 5 ? "权限不足：请以管理员身份运行后再调整" : "居中失败，窗口可能已关闭", true);
+                if (outcome.Status == WindowActionStatus.WindowUnavailable)
+                {
+                    RefreshWindows(true);
+                    SetStatus("所选窗口已关闭或无响应，请重新选择", true);
+                }
+                else
+                {
+                    SetStatus(outcome.Status == WindowActionStatus.PermissionDenied
+                        ? "权限不足：请以管理员身份运行后再调整"
+                        : "居中失败，窗口可能已关闭", true);
+                }
                 return;
             }
             SetStatus("已将 " + ShortTitle(item.Title) + " 居中，尺寸保持不变", false);
@@ -3818,7 +3609,7 @@ namespace WindowResizer
             string[] parts = assetInfo.Split('\n');
             string url = parts[0];
             string expectedSha = parts[1];
-            string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
+            string exeDir = Path.GetDirectoryName(FormsApplication.ExecutablePath);
 
             updatingInProgress = true;
             updateButton.Enabled = false;
@@ -3890,11 +3681,11 @@ namespace WindowResizer
 
             // 下载与 SHA-256 校验均通过：启动独立安装引导脚本，等当前进程退出后静默覆盖到当前安装目录并重启新版。
             SetStatus("校验通过，正在安装 " + tag + " 并重启…", false);
-            Application.DoEvents();
+            FormsApplication.DoEvents();
 
             string scriptPath = Path.Combine(downloadTempDir, "apply-update.ps1");
             string logPath = Path.Combine(downloadTempDir, "install.log");
-            string restartedPath = Application.ExecutablePath;
+            string restartedPath = FormsApplication.ExecutablePath;
             string script = BuildApplyScript(
                 Process.GetCurrentProcess().Id, installerPath, exeDir, restartedPath, logPath);
             // 写 UTF-8 带 BOM，确保 Windows PowerShell 5.1 正确识别含中文的路径
@@ -3973,10 +3764,13 @@ namespace WindowResizer
         [STAThread]
         private static void Main()
         {
-            Native.EnableDpiAwareness();
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
+            Win32WindowSystem.EnableDpiAwareness();
+            FormsApplication.EnableVisualStyles();
+            FormsApplication.SetCompatibleTextRenderingDefault(false);
+            IWindowSystem windowSystem = new Win32WindowSystem();
+            WindowAdjustmentService windowService = new WindowAdjustmentService(windowSystem);
+            IWindowIconSource iconSource = new ShellIconCache();
+            FormsApplication.Run(new MainForm(windowService, iconSource));
         }
     }
 #endif
