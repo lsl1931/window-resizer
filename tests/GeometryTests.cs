@@ -6,6 +6,7 @@ using WindowResizer;
 using WindowResizer.Application.Updating;
 using WindowResizer.Application.WindowAdjustment;
 using WindowResizer.Domain;
+using WindowResizer.Presentation.Controls;
 using WindowResizer.Platform.Windows;
 using WindowResizer.Platform.Updates;
 
@@ -55,6 +56,7 @@ namespace WindowResizerTests
             Run("窗口列表选择变化事件、清空与越界归一行为正确", BufferedListViewSelectionEventsAndBounds);
             Run("读取已最大化窗口的尺寸不会把它还原变小", ReadingMaximizedWindowBoundsDoesNotRestoreIt);
             Run("主窗口能用真实依赖构造而不访问网络或改动窗口", MainFormConstructsWithWiredServices);
+            Run("目标预览能绘制空、正常和越界状态", ResizePreviewDrawsAllStates);
             Console.WriteLine(failures == 0 ? "PASS" : "FAIL " + failures);
             return failures == 0 ? 0 : 1;
         }
@@ -529,6 +531,30 @@ namespace WindowResizerTests
             {
                 AssertTrue(form.Text == "窗口分辨率助手");
                 AssertTrue(form.Controls.Count > 0);
+            }
+        }
+
+        private static void ResizePreviewDrawsAllStates()
+        {
+            using (ResizePreview preview = new ResizePreview())
+            {
+                preview.Size = new Size(480, 240);
+                using (Bitmap bitmap = new Bitmap(preview.Width, preview.Height))
+                {
+                    preview.SetState(false, new Rectangle(0, 0, 1920, 1080),
+                        Rectangle.Empty, false, Rectangle.Empty, false, false);
+                    preview.DrawToBitmap(bitmap, new Rectangle(0, 0, bitmap.Width, bitmap.Height));
+
+                    Rectangle current = new Rectangle(100, 120, 960, 640);
+                    Rectangle target = new Rectangle(320, 160, 1280, 720);
+                    preview.SetState(true, new Rectangle(0, 0, 1920, 1040),
+                        current, true, target, true, false);
+                    preview.DrawToBitmap(bitmap, new Rectangle(0, 0, bitmap.Width, bitmap.Height));
+
+                    preview.SetState(true, new Rectangle(0, 0, 1920, 1040),
+                        current, true, new Rectangle(0, 0, 4000, 3000), false, true);
+                    preview.DrawToBitmap(bitmap, new Rectangle(0, 0, bitmap.Width, bitmap.Height));
+                }
             }
         }
 

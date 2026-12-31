@@ -36,6 +36,7 @@ $platformUpdateFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Platfo
 $platformWindowsFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Platform\Windows') -Recurse -Filter '*.cs' -File | ForEach-Object { $_.FullName })
 $hostFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Host') -Recurse -Filter '*.cs' -File | ForEach-Object { $_.FullName })
 $presentationFiles = @((Join-Path $root 'src\WindowResizer.cs'))
+$presentationFiles += @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Presentation') -Recurse -Filter '*.cs' -File | ForEach-Object { $_.FullName })
 
 $infrastructureForbidden = @(
     '\bSystem\.Windows\.Forms\b',
