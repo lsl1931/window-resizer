@@ -16,8 +16,6 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("窗口分辨率与居中工具")]
 [assembly: AssemblyCompany("lsl1931")]
 [assembly: AssemblyProduct("窗口分辨率助手")]
-[assembly: AssemblyVersion("0.2.4.0")]
-[assembly: AssemblyFileVersion("0.2.4.0")]
 
 namespace WindowResizer
 {
@@ -59,7 +57,7 @@ namespace WindowResizer
 
     public static class UpdateCheck
     {
-        public const string CurrentVersion = "0.2.4";
+        public const string CurrentVersion = BuildInfo.CurrentVersion;
         public const string LatestReleaseUrl =
             "https://api.github.com/repos/lsl1931/window-resizer/releases/latest";
         public const string ExpectedAssetPrefix = "WindowResizer-Setup-";

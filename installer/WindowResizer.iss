@@ -1,7 +1,10 @@
 ﻿#define AppName "WindowResizer"
 #define AppDisplayName "窗口分辨率助手"
-#define AppVersion "0.2.4"
 #define AppPublisher "lsl1931"
+
+#ifndef AppVersion
+  #error AppVersion must be supplied by scripts\build-installer.ps1
+#endif
 
 [Setup]
 AppId={{E9B76FB0-2C13-4A6B-B9E0-2DE6F4BD76C8}

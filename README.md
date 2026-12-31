@@ -6,7 +6,7 @@
 
 ## 下载与安装
 
-从 [GitHub Releases](https://github.com/lsl1931/window-resizer/releases/latest) 下载 `WindowResizer-Setup-0.2.4.exe`。
+从 [GitHub Releases](https://github.com/lsl1931/window-resizer/releases/latest) 下载最新安装包。
 
 安装包为当前用户安装，不需要管理员权限。安装后会创建桌面和开始菜单快捷方式，并注册标准卸载入口。
 
@@ -48,10 +48,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
 ```
 
-输出：`dist\installer\WindowResizer-Setup-0.2.2.exe`
+输出：`dist\installer\`（安装包文件名中的版本号来自 `version.txt`）
 
 ## 项目结构
 
+- `version.txt`：版本号的唯一来源；构建、安装包和发布流程都从这里读取。
 - `src/WindowResizer.cs`：单文件 WinForms 程序。
 - `src/WindowResizer.manifest`：声明管理员权限，用于操作全屏游戏窗口。
 - `tests/GeometryTests.cs`：尺寸和位置计算测试。
@@ -63,4 +64,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-installer.ps
 - `scripts/build.ps1`：测试并构建主程序。
 - `scripts/build-installer.ps1`：构建安装包。
 - `scripts/build-icon.ps1`：从 Logo PNG 生成多尺寸 ICO。
+- `.github/workflows/ci.yml`：每次提交和合并前构建并运行检查。
 - `.github/workflows/release.yml`：标签触发的自动发布流程。

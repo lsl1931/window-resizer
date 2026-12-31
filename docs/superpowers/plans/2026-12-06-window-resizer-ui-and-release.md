@@ -1,5 +1,7 @@
 # WindowResizer UI and Release Implementation Plan
 
+> 历史记录：本文写于早期版本，文中的版本号只代表当时的状态。当前版本和发布规则以仓库根目录的 `version.txt` 与 README 为准。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Implement the approved free-resolution, optional-centering desktop UI, package it as a Windows installer, and publish version 0.1.0 from a public GitHub repository.

@@ -15,6 +15,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check release tag against version.txt
+        shell: powershell
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-release-tag.ps1 -Tag $env:RELEASE_TAG
+
       - name: Install Inno Setup
         shell: powershell
         run: choco install innosetup -y --no-progress
@@ -29,10 +35,13 @@ jobs:
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = "${{ github.ref_name }}"
-          $asset = "dist\installer\WindowResizer-Setup-0.2.4.exe"
+          . (Join-Path (Get-Location) 'scripts\version.ps1')
+          $tag = $env:RELEASE_TAG
+          $version = Get-ProjectVersion -Root (Get-Location)
+          $asset = "dist\installer\WindowResizer-Setup-$version.exe"
           if (-not (Test-Path -LiteralPath $asset)) { throw "Missing installer: $asset" }
           $oldPreference = $ErrorActionPreference
           $ErrorActionPreference = 'SilentlyContinue'
