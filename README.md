@@ -54,10 +54,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-installer.ps
 
 - `version.txt`：版本号的唯一来源；构建、安装包和发布流程都从这里读取。
 - `src/WindowResizer.cs`：WinForms 界面与操作流程。
-- `src/Domain/`：尺寸计算、输入范围、应用判断和版本比较等纯规则。
+- `src/Host/`：程序启动和对象组装，只在这里连接具体实现。
+- `src/Application/`：窗口调整与自动更新的业务入口，以及所需能力的约定。
+- `src/Domain/`：尺寸、版本比较、安装包来源与摘要等纯规则。
+- `src/Platform/`：Windows 窗口、图标、GitHub、下载、哈希和 PowerShell 安装适配。
 - `src/WindowResizer.manifest`：声明管理员权限，用于操作全屏游戏窗口。
-- `tests/GeometryTests.cs`：界面规则、更新辅助和控件回归测试。
+- `tests/GeometryTests.cs`：界面、更新解析、安装脚本和控件回归测试。
 - `tests/DomainRulesTests.cs`：不依赖 WinForms 的纯规则测试。
+- `tests/WindowApplicationTests.cs`：使用假窗口系统的窗口业务测试。
+- `tests/UpdateApplicationTests.cs`：使用假下载和假安装器的更新业务测试。
 - `assets/logo.svg`：Logo 矢量源文件。
 - `assets/logo.png`：Logo 预览图。
 - `assets/icon.ico`：Windows 多尺寸图标。
@@ -66,5 +71,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-installer.ps
 - `scripts/build.ps1`：测试并构建主程序。
 - `scripts/build-installer.ps1`：构建安装包。
 - `scripts/build-icon.ps1`：从 Logo PNG 生成多尺寸 ICO。
+- `scripts/check-boundaries.ps1`：限制界面、业务、规则和平台适配之间的依赖方向。
 - `.github/workflows/ci.yml`：每次提交和合并前构建并运行检查。
 - `.github/workflows/release.yml`：标签触发的自动发布流程。

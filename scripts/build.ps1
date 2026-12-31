@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'version.ps1')
 $version = Get-ProjectVersion -Root $root
+& (Join-Path $PSScriptRoot 'check-boundaries.ps1')
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $dist = Join-Path $root 'dist'
 $tests = Join-Path $dist 'tests'
@@ -14,6 +15,7 @@ $applicationSourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\App
 $testSource = Join-Path $root 'tests\GeometryTests.cs'
 $domainTestSource = Join-Path $root 'tests\DomainRulesTests.cs'
 $applicationTestSource = Join-Path $root 'tests\WindowApplicationTests.cs'
+$updateTestSource = Join-Path $root 'tests\UpdateApplicationTests.cs'
 New-Item -ItemType Directory -Path $dist,$tests,$generated -Force | Out-Null
 
 $assemblyVersion = "$($version).0"
@@ -45,6 +47,12 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw 'Application test compilation failed.' }
     & $applicationTestExe
     if ($LASTEXITCODE -ne 0) { throw 'Application test failed.' }
+
+    $updateTestExe = Join-Path $tests 'WindowResizer.UpdateApplicationTests.exe'
+    & $csc /nologo /target:exe /platform:x64 /define:TEST /reference:System.Drawing.dll /out:$updateTestExe $domainSourceFiles $applicationSourceFiles $updateTestSource
+    if ($LASTEXITCODE -ne 0) { throw 'Update application test compilation failed.' }
+    & $updateTestExe
+    if ($LASTEXITCODE -ne 0) { throw 'Update application test failed.' }
 
     $testExe = Join-Path $tests 'WindowResizer.Tests.exe'
     & $csc /nologo /target:exe /platform:x64 /define:TEST /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:$testExe $sourceFiles $versionSource $testSource

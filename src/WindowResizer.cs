@@ -2,19 +2,13 @@
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Runtime.InteropServices;
-using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
-using System.Diagnostics;
-using System.IO;
-using System.Net;
 using System.Reflection;
 using System.Windows.Forms;
 using WindowResizer.Application.Ports;
+using WindowResizer.Application.Updating;
 using WindowResizer.Application.WindowAdjustment;
 using WindowResizer.Domain;
-using WindowResizer.Platform.Windows;
 using FormsApplication = System.Windows.Forms.Application;
 
 [assembly: AssemblyTitle("WindowResizer")]
@@ -24,333 +18,6 @@ using FormsApplication = System.Windows.Forms.Application;
 
 namespace WindowResizer
 {
-    public static class UpdateCheck
-    {
-        public const string CurrentVersion = BuildInfo.CurrentVersion;
-        public const string LatestReleaseUrl =
-            "https://api.github.com/repos/lsl1931/window-resizer/releases/latest";
-        public const string ExpectedAssetPrefix = "WindowResizer-Setup-";
-    }
-
-    internal static class UpdateService
-    {
-        private static readonly Regex TagPattern = new Regex("\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
-        private static readonly Regex NamePattern = new Regex("\"name\"\\s*:\\s*\"([^\"]*)\"");
-        private static readonly Regex BodyPattern = new Regex("\"body\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
-
-        public static string ReadTag(string json)
-        {
-            if (string.IsNullOrEmpty(json)) return null;
-            Match match = TagPattern.Match(json);
-            return match.Success ? Unescape(match.Groups[1].Value) : null;
-        }
-
-        public static string ReadName(string json)
-        {
-            if (string.IsNullOrEmpty(json)) return null;
-            Match match = NamePattern.Match(json);
-            return match.Success ? Unescape(match.Groups[1].Value) : null;
-        }
-
-        public static string ReadBody(string json)
-        {
-            if (string.IsNullOrEmpty(json)) return null;
-            Match match = BodyPattern.Match(json);
-            return match.Success ? Unescape(match.Groups[1].Value) : null;
-        }
-
-        private static string Unescape(string text)
-        {
-            if (string.IsNullOrEmpty(text)) return text;
-            StringBuilder sb = new StringBuilder(text.Length);
-            for (int i = 0; i < text.Length; i++)
-            {
-                char c = text[i];
-                if (c != '\\' || i + 1 >= text.Length) { sb.Append(c); continue; }
-                char next = text[++i];
-                switch (next)
-                {
-                    case 'n': sb.Append('\n'); break;
-                    case 'r': sb.Append('\r'); break;
-                    case 't': sb.Append('\t'); break;
-                    case '"': sb.Append('"'); break;
-                    case '\\': sb.Append('\\'); break;
-                    case '/': sb.Append('/'); break;
-                    case 'u':
-                        if (i + 4 < text.Length)
-                        {
-                            int code;
-                            if (int.TryParse(text.Substring(i + 1, 4),
-                                System.Globalization.NumberStyles.HexNumber,
-                                System.Globalization.CultureInfo.InvariantCulture, out code))
-                            {
-                                sb.Append((char)code);
-                                i += 4;
-                                break;
-                            }
-                        }
-                        sb.Append(next);
-                        break;
-                    default: sb.Append(next); break;
-                }
-            }
-            return sb.ToString();
-        }
-
-        // 只信任形如 WindowResizer-Setup-x.y.z.exe 的官方安装包资产。
-        // 用字符串感知的括号配平解析 JSON 对象，兼容 assets 内嵌套 uploader 等子对象的真实 GitHub 返回结构。
-        public static string ReadAssetDownloadUrl(string json, string tag)
-        {
-            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(tag)) return null;
-            string safeTag = tag.Trim();
-            string expectedName = "WindowResizer-Setup-" +
-                (safeTag.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? safeTag.Substring(1) : safeTag) + ".exe";
-
-            foreach (string obj in ExtractObjectsContainingKey(json, "browser_download_url"))
-            {
-                string name = ReadJsonStringField(obj, "name");
-                if (!string.Equals(name, expectedName, StringComparison.Ordinal))
-                    continue;
-                string url = ReadJsonStringField(obj, "browser_download_url");
-                string digest = ReadJsonStringField(obj, "digest");
-                if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(digest)) return null;
-                if (!digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)) return null;
-                string hex = digest.Substring("sha256:".Length).ToLowerInvariant();
-                if (hex.Length != 64) return null;
-                for (int i = 0; i < hex.Length; i++)
-                {
-                    char c = hex[i];
-                    bool hexChar = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-                    if (!hexChar) return null;
-                }
-
-                // 强校验 URL 必须指向本仓库官方安装包（HTTPS + 官方 GitHub 域名）
-                Uri uri;
-                if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || uri.Scheme != "https") return null;
-                string host = uri.Host.ToLowerInvariant();
-                bool trustedHost = host == "github.com" || host.EndsWith(".githubusercontent.com", StringComparison.Ordinal);
-                if (!trustedHost) return null;
-                if (host == "github.com" &&
-                    uri.AbsolutePath.IndexOf("/lsl1931/window-resizer/releases/", StringComparison.OrdinalIgnoreCase) < 0)
-                    return null;
-                return url + "\n" + hex;
-            }
-            return null;
-        }
-
-        // 提取所有“完整覆盖指定 key 的最小 JSON 对象字面量”（正确处理字符串内的转义引号与花括号）。
-        internal static List<string> ExtractObjectsContainingKey(string json, string key)
-        {
-            List<string> result = new List<string>();
-            if (string.IsNullOrEmpty(json)) return result;
-            string token = "\"" + key + "\"";
-            int search = 0;
-            while (true)
-            {
-                int k = json.IndexOf(token, search, StringComparison.Ordinal);
-                if (k < 0) break;
-                search = k + token.Length;
-
-                // 从 key 位置向左找尚未闭合的 { 作为对象起点
-                int start = -1;
-                bool inStringBack = false;
-                int depth = 0;
-                for (int i = k - 1; i >= 0; i--)
-                {
-                    char c = json[i];
-                    if (c == '"' && (i == 0 || json[i - 1] != '\\')) inStringBack = !inStringBack;
-                    if (inStringBack) continue;
-                    if (c == '}') depth++;
-                    else if (c == '{')
-                    {
-                        if (depth == 0) { start = i; break; }
-                        depth--;
-                    }
-                }
-                if (start < 0) continue;
-
-                // 从对象起点向后扫描到配平的 }
-                int end = FindMatchingBrace(json, start);
-                if (end < 0) continue;
-                string candidate = json.Substring(start, end - start + 1);
-                if (candidate.IndexOf(token, StringComparison.Ordinal) >= 0)
-                    result.Add(candidate);
-            }
-            return result;
-        }
-
-        private static int FindMatchingBrace(string text, int openIndex)
-        {
-            int depth = 0;
-            bool inString = false;
-            bool escape = false;
-            for (int i = openIndex; i < text.Length; i++)
-            {
-                char c = text[i];
-                if (inString)
-                {
-                    if (escape) { escape = false; continue; }
-                    if (c == '\\') { escape = true; continue; }
-                    if (c == '"') inString = false;
-                    continue;
-                }
-                if (c == '"') { inString = true; continue; }
-                if (c == '{') depth++;
-                else if (c == '}')
-                {
-                    depth--;
-                    if (depth == 0) return i;
-                }
-            }
-            return -1;
-        }
-
-        internal static string ReadJsonStringField(string objJson, string fieldName)
-        {
-            if (string.IsNullOrEmpty(objJson)) return null;
-            // 顶层扫描该对象的键值对（忽略嵌套对象内部字段，如 uploader.name）
-            int i = 0;
-            while (i < objJson.Length)
-            {
-                // 跳到下一个顶层 key 字符串
-                while (i < objJson.Length && char.IsWhiteSpace(objJson[i])) i++;
-                if (i >= objJson.Length || objJson[i] != '"') { i++; continue; }
-                int keyStart = i + 1;
-                int keyEnd = FindStringEnd(objJson, i);
-                if (keyEnd < 0) return null;
-                string key = objJson.Substring(keyStart, keyEnd - keyStart - 1);
-                i = keyEnd;
-                while (i < objJson.Length && (char.IsWhiteSpace(objJson[i]) || objJson[i] == ':')) i++;
-                if (key == fieldName)
-                {
-                    if (i < objJson.Length && objJson[i] == '"')
-                    {
-                        int valEnd = FindStringEnd(objJson, i);
-                        if (valEnd < 0) return null;
-                        return Unescape(objJson.Substring(i + 1, valEnd - i - 2));
-                    }
-                    return null;
-                }
-                // 跳过非目标字段的值（字符串 / 嵌套对象 / 数组 / 标量）
-                i = SkipJsonValue(objJson, i);
-            }
-            return null;
-        }
-
-        private static int FindStringEnd(string text, int quoteIndex)
-        {
-            bool escape = false;
-            for (int i = quoteIndex + 1; i < text.Length; i++)
-            {
-                char c = text[i];
-                if (escape) { escape = false; continue; }
-                if (c == '\\') { escape = true; continue; }
-                if (c == '"') return i + 1;
-            }
-            return -1;
-        }
-
-        private static int SkipJsonValue(string text, int start)
-        {
-            int i = start;
-            while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
-            if (i >= text.Length) return i;
-            if (text[i] == '"') { int e = FindStringEnd(text, i); return e < 0 ? text.Length : e; }
-            if (text[i] == '{' || text[i] == '[')
-            {
-                char open = text[i];
-                char close = open == '{' ? '}' : ']';
-                int depth = 0;
-                bool inStr = false, esc = false;
-                for (; i < text.Length; i++)
-                {
-                    char c = text[i];
-                    if (inStr)
-                    {
-                        if (esc) { esc = false; continue; }
-                        if (c == '\\') { esc = true; continue; }
-                        if (c == '"') inStr = false;
-                        continue;
-                    }
-                    if (c == '"') { inStr = true; continue; }
-                    if (c == open) depth++;
-                    else if (c == close) { depth--; if (depth == 0) return i + 1; }
-                }
-                return i;
-            }
-            while (i < text.Length && text[i] != ',' && text[i] != '}') i++;
-            return i;
-        }
-
-        public static string ComputeSha256Hex(string filePath)
-        {
-            using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
-            using (FileStream fs = File.OpenRead(filePath))
-            {
-                byte[] hash = sha.ComputeHash(fs);
-                StringBuilder sb = new StringBuilder(hash.Length * 2);
-                foreach (byte b in hash) sb.Append(b.ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
-                return sb.ToString();
-            }
-        }
-
-        public static string BuildSilentInstallArgs(string targetDir)
-        {
-            // Inno Setup 静默参数：禁止覆盖询问、禁止重启电脑、固定当前安装目录、由我们接管启动（不触发 [Run] 重复启动）
-            return "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /DIR=\"" +
-                targetDir.TrimEnd('\\') + "\"";
-        }
-
-        public static string FetchLatest()
-        {
-            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
-            HttpWebRequest request = (HttpWebRequest)WebRequest.Create(UpdateCheck.LatestReleaseUrl);
-            request.Method = "GET";
-            request.Timeout = 15000;
-            request.ReadWriteTimeout = 15000;
-            request.UserAgent = "WindowResizer/" + UpdateCheck.CurrentVersion;
-            request.Accept = "application/vnd.github+json";
-            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-            using (Stream stream = response.GetResponseStream())
-            using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
-            {
-                return reader.ReadToEnd();
-            }
-        }
-
-        public static void DownloadFile(string url, string destPath, Action<long, long> onProgress)
-        {
-            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
-            HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
-            request.Method = "GET";
-            request.Timeout = 20000;
-            request.ReadWriteTimeout = 30000;
-            request.UserAgent = "WindowResizer/" + UpdateCheck.CurrentVersion;
-            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-            using (Stream input = response.GetResponseStream())
-            using (FileStream output = new FileStream(destPath, FileMode.Create, FileAccess.Write))
-            {
-                long total = response.ContentLength;
-                byte[] buffer = new byte[64 * 1024];
-                long received = 0;
-                int read;
-                int lastNotifyMs = 0;
-                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
-                {
-                    output.Write(buffer, 0, read);
-                    received += read;
-                    int now = Environment.TickCount;
-                    if (now - lastNotifyMs >= 120)
-                    {
-                        lastNotifyMs = now;
-                        if (onProgress != null) onProgress(received, total);
-                    }
-                }
-                if (onProgress != null) onProgress(received, total);
-            }
-        }
-    }
-
     internal sealed class WindowItem
     {
         private readonly WindowSnapshot snapshot;
@@ -660,30 +327,19 @@ namespace WindowResizer
         }
     }
 
-    // 系统“动画效果”总开关缓存；测试或运行中读取失败时默认允许动画。
+    // 界面只向启动组装层要“系统是否允许动画”，自己不直接读取系统设置。
     internal static class MotionSettings
     {
-        private const int SPI_GETCLIENTAREAANIMATION = 0x1042;
+        private static Func<bool> provider = delegate { return true; };
 
-        [DllImport("user32.dll")]
-        private static extern bool SystemParametersInfo(int action, int param, ref bool value, int winIni);
-
-        private static int cachedAt;
-        private static bool cachedEnabled = true;
+        internal static void UseProvider(Func<bool> animationSetting)
+        {
+            provider = animationSetting ?? delegate { return true; };
+        }
 
         public static bool AnimationsEnabled()
         {
-            int now = Environment.TickCount;
-            if (now - cachedAt < 1000 && cachedAt != 0) return cachedEnabled;
-            bool value = true;
-            try
-            {
-                if (SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, ref value, 0))
-                    cachedEnabled = value;
-            }
-            catch { }
-            cachedAt = now;
-            return cachedEnabled;
+            return provider();
         }
     }
 
@@ -2377,6 +2033,7 @@ namespace WindowResizer
     {
         private readonly WindowAdjustmentService windowService;
         private readonly IWindowIconSource iconSource;
+        private readonly UpdateService updateService;
         private static readonly Size[] Presets43 =
         {
             new Size(1920, 1440), new Size(1600, 1200), new Size(1280, 960)
@@ -2431,10 +2088,12 @@ namespace WindowResizer
         private Font itemPillFont = Ui.Font(8.8F);
         private Font iconFallbackFont = Ui.Font(10F, FontStyle.Bold);
 
-        internal MainForm(WindowAdjustmentService windowService, IWindowIconSource iconSource)
+        internal MainForm(WindowAdjustmentService windowService, IWindowIconSource iconSource,
+            UpdateService updateService)
         {
             this.windowService = windowService;
             this.iconSource = iconSource;
+            this.updateService = updateService;
             Text = "窗口分辨率助手";
             ClientSize = new Size(1040, 676);
             MinimumSize = new Size(920, 640);
@@ -2613,8 +2272,8 @@ namespace WindowResizer
             title.Margin = new Padding(0, 0, 12, 0);
             title.BackColor = Color.Transparent;
 
-            PillLabel version = new PillLabel("v" + UpdateCheck.CurrentVersion, 8.8F, Palette.Muted, Palette.Soft, Palette.Line);
-            FitPill(version, "v" + UpdateCheck.CurrentVersion);
+            PillLabel version = new PillLabel("v" + BuildInfo.CurrentVersion, 8.8F, Palette.Muted, Palette.Soft, Palette.Line);
+            FitPill(version, "v" + BuildInfo.CurrentVersion);
             version.Anchor = AnchorStyles.Left;
 
             updateButton.Anchor = AnchorStyles.Right;
@@ -3484,14 +3143,14 @@ namespace WindowResizer
 
             Thread worker = new Thread(delegate()
             {
-                string json = null;
+                UpdateCheckResult result = null;
                 string error = null;
-                try { json = UpdateService.FetchLatest(); }
+                try { result = updateService.CheckForUpdate(); }
                 catch (Exception ex) { error = ex.Message; }
                 try
                 {
                     if (IsHandleCreated && !IsDisposed)
-                        BeginInvoke(new Action(delegate { OnUpdateChecked(json, error); }));
+                        BeginInvoke(new Action(delegate { OnUpdateChecked(result, error); }));
                 }
                 catch (InvalidOperationException) { }
             });
@@ -3499,7 +3158,7 @@ namespace WindowResizer
             worker.Start();
         }
 
-        private void OnUpdateChecked(string json, string error)
+        private void OnUpdateChecked(UpdateCheckResult result, string error)
         {
             checkingUpdate = false;
             updateButton.SetSpinning(false);
@@ -3511,30 +3170,30 @@ namespace WindowResizer
                 SetStatus("检查更新失败：网络连接异常，请稍后重试", true);
                 return;
             }
-            string tag = UpdateService.ReadTag(json);
-            if (string.IsNullOrEmpty(tag))
+            if (result == null || result.Status == UpdateCheckStatus.Unreadable ||
+                string.IsNullOrEmpty(result.Tag))
             {
                 SetStatus("检查更新失败：返回内容无法解析", true);
                 return;
             }
-            if (VersionNumber.Compare(UpdateCheck.CurrentVersion, tag) >= 0)
+            if (result.Status == UpdateCheckStatus.UpToDate)
             {
-                SetStatus("当前已是最新版本 v" + UpdateCheck.CurrentVersion, false);
+                SetStatus("当前已是最新版本 v" + BuildInfo.CurrentVersion, false);
                 return;
             }
-            string assetInfo = UpdateService.ReadAssetDownloadUrl(json, tag);
-            if (string.IsNullOrEmpty(assetInfo))
+            if (result.Status == UpdateCheckStatus.NoPackage || result.Package == null)
             {
-                SetStatus("发现 " + tag + "，但未找到官方安装包，请稍后重试", true);
+                SetStatus("发现 " + result.Tag + "，但未找到官方安装包，请稍后重试", true);
                 return;
             }
-            string notes = UpdateService.ReadBody(json);
-            SetStatus("发现新版本 " + tag, false);
-            ShowUpdateDialog(tag, notes, assetInfo);
+            SetStatus("发现新版本 " + result.Tag, false);
+            ShowUpdateDialog(result);
         }
 
-        private void ShowUpdateDialog(string tag, string notes, string assetInfo)
+        private void ShowUpdateDialog(UpdateCheckResult update)
         {
+            string tag = update.Tag;
+            string notes = update.Notes;
             using (Form dialog = new Form())
             {
                 dialog.Text = "发现新版本 " + tag;
@@ -3547,7 +3206,7 @@ namespace WindowResizer
                 dialog.ClientSize = new Size(480, 370);
                 try { if (Icon != null) dialog.Icon = (Icon)Icon.Clone(); } catch { }
 
-                Label head = Ui.Label("当前版本 v" + UpdateCheck.CurrentVersion + "，发现新版本 " + tag, 11F, Palette.Text, FontStyle.Bold);
+                Label head = Ui.Label("当前版本 v" + BuildInfo.CurrentVersion + "，发现新版本 " + tag, 11F, Palette.Text, FontStyle.Bold);
                 head.Location = new Point(20, 18);
                 head.MaximumSize = new Size(440, 0);
                 head.AutoSize = true;
@@ -3596,20 +3255,15 @@ namespace WindowResizer
 
                 dialog.ShowDialog(this);
                 if (choice == DialogResult.OK)
-                    StartInAppUpdate(tag, assetInfo);
+                    StartInAppUpdate(update);
             }
         }
 
         private volatile bool updatingInProgress;
-        private string downloadTempDir;
 
-        private void StartInAppUpdate(string tag, string assetInfo)
+        private void StartInAppUpdate(UpdateCheckResult update)
         {
             if (updatingInProgress) return;
-            string[] parts = assetInfo.Split('\n');
-            string url = parts[0];
-            string expectedSha = parts[1];
-            string exeDir = Path.GetDirectoryName(FormsApplication.ExecutablePath);
 
             updatingInProgress = true;
             updateButton.Enabled = false;
@@ -3619,31 +3273,28 @@ namespace WindowResizer
             applyButton.Enabled = false;
             centerButton.Enabled = false;
             foreach (PresetButton chip in presetButtons) chip.Enabled = false;
-            SetStatus("正在下载 " + tag + " 安装包（0%）…", false);
-
-            downloadTempDir = Path.Combine(Path.GetTempPath(), "WindowResizer-Update-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(downloadTempDir);
-            string installerPath = Path.Combine(downloadTempDir, "WindowResizer-Setup-" + tag.TrimStart('v', 'V') + ".exe");
+            SetStatus("正在下载 " + update.Tag + " 安装包（0%）…", false);
 
             Thread worker = new Thread(delegate()
             {
+                string installerPath = null;
                 string error = null;
                 try
                 {
-                    UpdateService.DownloadFile(url, installerPath, delegate(long received, long total)
-                    {
-                        int pct = total > 0 ? (int)(received * 100L / total) : 0;
-                        string text = pct >= 100 ? "下载完成，正在校验文件…" : ("正在下载更新… " + pct + "%");
-                        try
+                    UpdateDownloadResult result = updateService.DownloadAndVerify(update,
+                        delegate(long received, long total)
                         {
-                            if (IsHandleCreated && !IsDisposed)
-                                BeginInvoke(new Action(delegate { if (updatingInProgress) SetStatus(text, false); }));
-                        }
-                        catch (InvalidOperationException) { }
-                    });
-                    string actualSha = UpdateService.ComputeSha256Hex(installerPath);
-                    if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
-                        throw new Exception("安装包校验失败（文件不完整），已取消安装");
+                            int pct = total > 0 ? (int)(received * 100L / total) : 0;
+                            string text = pct >= 100 ? "下载完成，正在校验文件…" : ("正在下载更新… " + pct + "%");
+                            try
+                            {
+                                if (IsHandleCreated && !IsDisposed)
+                                    BeginInvoke(new Action(delegate { if (updatingInProgress) SetStatus(text, false); }));
+                            }
+                            catch (InvalidOperationException) { }
+                        });
+                    if (result.Success) installerPath = result.InstallerPath;
+                    else error = result.ErrorMessage;
                 }
                 catch (Exception ex)
                 {
@@ -3653,7 +3304,7 @@ namespace WindowResizer
                 try
                 {
                     if (!IsHandleCreated || IsDisposed) return;
-                    BeginInvoke(new Action(delegate { FinishInAppDownload(installerPath, exeDir, tag, error); }));
+                    BeginInvoke(new Action(delegate { FinishInAppDownload(installerPath, update.Tag, error); }));
                 }
                 catch (InvalidOperationException) { }
             });
@@ -3661,7 +3312,7 @@ namespace WindowResizer
             worker.Start();
         }
 
-        private void FinishInAppDownload(string installerPath, string exeDir, string tag, string error)
+        private void FinishInAppDownload(string installerPath, string tag, string error)
         {
             if (!string.IsNullOrEmpty(error))
             {
@@ -3679,33 +3330,13 @@ namespace WindowResizer
                 return;
             }
 
-            // 下载与 SHA-256 校验均通过：启动独立安装引导脚本，等当前进程退出后静默覆盖到当前安装目录并重启新版。
+            // 下载与 SHA-256 校验均通过：交给更新业务入口启动独立安装引导。
             SetStatus("校验通过，正在安装 " + tag + " 并重启…", false);
             FormsApplication.DoEvents();
 
-            string scriptPath = Path.Combine(downloadTempDir, "apply-update.ps1");
-            string logPath = Path.Combine(downloadTempDir, "install.log");
-            string restartedPath = FormsApplication.ExecutablePath;
-            string script = BuildApplyScript(
-                Process.GetCurrentProcess().Id, installerPath, exeDir, restartedPath, logPath);
-            // 写 UTF-8 带 BOM，确保 Windows PowerShell 5.1 正确识别含中文的路径
-            byte[] body = Encoding.UTF8.GetBytes(script);
-            byte[] all = new byte[body.Length + 3];
-            all[0] = 0xEF; all[1] = 0xBB; all[2] = 0xBF;
-            Buffer.BlockCopy(body, 0, all, 3, body.Length);
-            File.WriteAllBytes(scriptPath, all);
-
             try
             {
-                ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
-                    "WindowsPowerShell", "v1.0", "powershell.exe");
-                psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + scriptPath + "\"";
-                psi.WindowStyle = ProcessWindowStyle.Hidden;
-                psi.CreateNoWindow = true;
-                psi.UseShellExecute = false;
-                // 继承当前权限，避免二次 UAC 弹窗；安装器本身为 per-user 安装
-                Process.Start(psi);
+                updateService.StartInstall(installerPath);
             }
             catch (Exception ex)
             {
@@ -3721,57 +3352,6 @@ namespace WindowResizer
             updatingInProgress = false;
             Close();
         }
-
-        private static string QuotePs(string value)
-        {
-            return "'" + (value ?? "").Replace("'", "''") + "'";
-        }
-
-        // PowerShell 引导脚本：等待旧 PID 退出（最多 60 秒）→ 运行静默安装到当前目录 → 成功后启动新版；失败则重新拉起原程序，绝不让用户丢软件。
-        internal static string BuildApplyScript(int processId, string installerPath, string installDir, string restartExePath, string logPath)
-        {
-            string args = UpdateService.BuildSilentInstallArgs(installDir);
-            // 把安装参数数组化传给 Start-Process，避免空格或引号拼接错误
-            string logArg = "/LOG=" + logPath;
-            StringBuilder sb = new StringBuilder();
-            sb.Append("$ErrorActionPreference = 'Continue'\r\n");
-            sb.Append("$pidToWait = ").Append(processId).Append("\r\n");
-            sb.Append("$deadline = (Get-Date).AddSeconds(60)\r\n");
-            sb.Append("while ((Get-Date) -lt $deadline) {\r\n");
-            sb.Append("  $p = Get-Process -Id $pidToWait -ErrorAction SilentlyContinue\r\n");
-            sb.Append("  if (-not $p) { break }\r\n");
-            sb.Append("  Start-Sleep -Milliseconds 300\r\n");
-            sb.Append("}\r\n");
-            sb.Append("Start-Sleep -Milliseconds 500\r\n");
-            sb.Append("$setup = ").Append(QuotePs(installerPath)).Append("\r\n");
-            sb.Append("$argList = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', ").Append(
-                QuotePs("/DIR=" + installDir.TrimEnd('\\'))).Append(", ").Append(QuotePs(logArg)).Append(")\r\n");
-            sb.Append("$proc = Start-Process -FilePath $setup -ArgumentList $argList -Wait -PassThru\r\n");
-            sb.Append("$rc = $proc.ExitCode\r\n");
-            sb.Append("$target = Join-Path ").Append(QuotePs(installDir)).Append(" 'WindowResizer.exe'\r\n");
-            sb.Append("if ($rc -eq 0 -and (Test-Path -LiteralPath $target)) { Start-Process -FilePath $target }\r\n");
-            sb.Append("elseif (Test-Path -LiteralPath ").Append(QuotePs(restartExePath)).Append(") { Start-Process -FilePath ")
-              .Append(QuotePs(restartExePath)).Append(" }\r\n");
-            sb.Append("Remove-Item -LiteralPath (Split-Path -Parent $setup) -Recurse -Force -ErrorAction SilentlyContinue\r\n");
-            sb.Append("exit $rc\r\n");
-            return sb.ToString();
-        }
     }
 
-#if !TEST
-    internal static class Program
-    {
-        [STAThread]
-        private static void Main()
-        {
-            Win32WindowSystem.EnableDpiAwareness();
-            FormsApplication.EnableVisualStyles();
-            FormsApplication.SetCompatibleTextRenderingDefault(false);
-            IWindowSystem windowSystem = new Win32WindowSystem();
-            WindowAdjustmentService windowService = new WindowAdjustmentService(windowSystem);
-            IWindowIconSource iconSource = new ShellIconCache();
-            FormsApplication.Run(new MainForm(windowService, iconSource));
-        }
-    }
-#endif
 }

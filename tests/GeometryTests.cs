@@ -3,9 +3,11 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using WindowResizer;
+using WindowResizer.Application.Updating;
 using WindowResizer.Application.WindowAdjustment;
 using WindowResizer.Domain;
 using WindowResizer.Platform.Windows;
+using WindowResizer.Platform.Updates;
 
 namespace WindowResizerTests
 {
@@ -52,6 +54,7 @@ namespace WindowResizerTests
             Run("窗口列表命中测试按行高和可见范围返回行号", BufferedListViewHitTestingUsesRowHeight);
             Run("窗口列表选择变化事件、清空与越界归一行为正确", BufferedListViewSelectionEventsAndBounds);
             Run("读取已最大化窗口的尺寸不会把它还原变小", ReadingMaximizedWindowBoundsDoesNotRestoreIt);
+            Run("主窗口能用真实依赖构造而不访问网络或改动窗口", MainFormConstructsWithWiredServices);
             Console.WriteLine(failures == 0 ? "PASS" : "FAIL " + failures);
             return failures == 0 ? 0 : 1;
         }
@@ -151,20 +154,35 @@ namespace WindowResizerTests
         private static void ReleaseTagIsParsed()
         {
             string json = "{\"tag_name\": \"v0.3.0\", \"name\": \"WindowResizer 0.3.0\"}";
-            EqualString("v0.3.0", UpdateService.ReadTag(json));
+            ReleaseInfo info = GitHubReleaseJson.Parse(json);
+            AssertTrue(info != null);
+            EqualString("v0.3.0", info.Tag);
         }
 
         private static void ReleaseNotesAreParsed()
         {
             string json = "{\"tag_name\": \"v0.3.0\", \"body\": \"line1\\nline2\"}";
-            EqualString("line1\nline2", UpdateService.ReadBody(json));
+            ReleaseInfo info = GitHubReleaseJson.Parse(json);
+            AssertTrue(info != null);
+            EqualString("line1\nline2", info.Notes);
         }
 
         private static void MalformedResponseReturnsNull()
         {
-            AssertTrue(UpdateService.ReadTag("") == null);
-            AssertTrue(UpdateService.ReadTag("<html>rate limited</html>") == null);
-            AssertTrue(UpdateService.ReadBody("{\"tag_name\": \"v0.3.0\"}") == null);
+            AssertTrue(GitHubReleaseJson.Parse("") == null);
+            AssertTrue(GitHubReleaseJson.Parse("<html>rate limited</html>") == null);
+            ReleaseInfo info = GitHubReleaseJson.Parse("{\"tag_name\": \"v0.3.0\"}");
+            AssertTrue(info != null && info.Notes == null);
+        }
+
+        private const string UpdateRepositoryPath = "/lsl1931/window-resizer";
+        private const string UpdateAssetPrefix = "WindowResizer-Setup-";
+
+        private static ReleasePackage SelectPackage(string json, string tag)
+        {
+            ReleaseInfo info = GitHubReleaseJson.Parse(json);
+            if (info == null) return null;
+            return ReleaseAssetPolicy.Select(tag, info.Assets, UpdateRepositoryPath, UpdateAssetPrefix);
         }
 
         private static void Run(string name, Action test)
@@ -332,36 +350,35 @@ namespace WindowResizerTests
                 "{ \"name\": \"WindowResizer-Setup-0.3.0.exe\", \"size\": 12345, " +
                 "\"browser_download_url\": \"https://github.com/lsl1931/window-resizer/releases/download/v0.3.0/WindowResizer-Setup-0.3.0.exe\", " +
                 "\"digest\": \"sha256:14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06\" } ] }";
-            string info = UpdateService.ReadAssetDownloadUrl(json, "v0.3.0");
-            AssertTrue(info != null);
-            string[] parts = info.Split('\n');
-            Equal(2, parts.Length);
-            EqualString("https://github.com/lsl1931/window-resizer/releases/download/v0.3.0/WindowResizer-Setup-0.3.0.exe", parts[0]);
-            EqualString("14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06", parts[1]);
+            ReleasePackage package = SelectPackage(json, "v0.3.0");
+            AssertTrue(package != null);
+            EqualString("WindowResizer-Setup-0.3.0.exe", package.FileName);
+            EqualString("https://github.com/lsl1931/window-resizer/releases/download/v0.3.0/WindowResizer-Setup-0.3.0.exe", package.DownloadUrl);
+            EqualString("14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06", package.Sha256Hex);
         }
 
         private static void UpdateAssetExtractionRejectsUntrusted()
         {
             // 非官方域名一律拒绝
-            string evilHost = "{ \"assets\": [{ \"name\": \"WindowResizer-Setup-0.3.0.exe\", " +
+            string evilHost = "{ \"tag_name\": \"v0.3.0\", \"assets\": [{ \"name\": \"WindowResizer-Setup-0.3.0.exe\", " +
                 "\"browser_download_url\": \"https://evil.example.com/WindowResizer-Setup-0.3.0.exe\", " +
                 "\"digest\": \"sha256:14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06\" }] }";
-            AssertTrue(UpdateService.ReadAssetDownloadUrl(evilHost, "v0.3.0") == null);
+            AssertTrue(SelectPackage(evilHost, "v0.3.0") == null);
 
             // http 明文链接一律拒绝
             string plainHttp = evilHost.Replace("https://evil.example.com", "http://github.com");
-            AssertTrue(UpdateService.ReadAssetDownloadUrl(plainHttp, "v0.3.0") == null);
+            AssertTrue(SelectPackage(plainHttp, "v0.3.0") == null);
 
             // 版本号不匹配的安装包拒绝（避免拿到别的版本安装包）
-            string wrongVer = "{ \"assets\": [{ \"name\": \"WindowResizer-Setup-0.2.1.exe\", " +
+            string wrongVer = "{ \"tag_name\": \"v0.3.0\", \"assets\": [{ \"name\": \"WindowResizer-Setup-0.2.1.exe\", " +
                 "\"browser_download_url\": \"https://github.com/lsl1931/window-resizer/releases/download/v0.2.1/WindowResizer-Setup-0.2.1.exe\", " +
                 "\"digest\": \"sha256:14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06\" }] }";
-            AssertTrue(UpdateService.ReadAssetDownloadUrl(wrongVer, "v0.3.0") == null);
+            AssertTrue(SelectPackage(wrongVer, "v0.3.0") == null);
 
             // 缺少 SHA-256 digest 时拒绝下载运行（宁可报错不跑未校验文件）
-            string noDigest = "{ \"assets\": [{ \"name\": \"WindowResizer-Setup-0.3.0.exe\", " +
+            string noDigest = "{ \"tag_name\": \"v0.3.0\", \"assets\": [{ \"name\": \"WindowResizer-Setup-0.3.0.exe\", " +
                 "\"browser_download_url\": \"https://github.com/lsl1931/window-resizer/releases/download/v0.3.0/WindowResizer-Setup-0.3.0.exe\" }] }";
-            AssertTrue(UpdateService.ReadAssetDownloadUrl(noDigest, "v0.3.0") == null);
+            AssertTrue(SelectPackage(noDigest, "v0.3.0") == null);
         }
 
         private static void RealGitHubJsonWithNestedUploaderParses()
@@ -375,12 +392,11 @@ namespace WindowResizerTests
                 + "\"content_type\":\"application/x-msdownload\",\"size\":2298308,"
                 + "\"digest\":\"sha256:14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06\","
                 + "\"browser_download_url\":\"https://github.com/lsl1931/window-resizer/releases/download/v0.2.1/WindowResizer-Setup-0.2.1.exe\"}]}";
-            string info = UpdateService.ReadAssetDownloadUrl(realShaped, "v0.2.1");
-            AssertTrue(info != null);
-            string[] parts = info.Split('\n');
-            EqualString("https://github.com/lsl1931/window-resizer/releases/download/v0.2.1/WindowResizer-Setup-0.2.1.exe", parts[0]);
-            EqualString("14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06", parts[1]);
-            AssertTrue(!parts[0].Contains("bot"));
+            ReleasePackage package = SelectPackage(realShaped, "v0.2.1");
+            AssertTrue(package != null);
+            EqualString("https://github.com/lsl1931/window-resizer/releases/download/v0.2.1/WindowResizer-Setup-0.2.1.exe", package.DownloadUrl);
+            EqualString("14c04259ad03340dfb4805e08b6c984f2342b785c7fe715b4f079d841f723a06", package.Sha256Hex);
+            AssertTrue(!package.DownloadUrl.Contains("bot"));
         }
 
         private static void Sha256HexMatchesKnownDigest()
@@ -389,14 +405,14 @@ namespace WindowResizerTests
             try
             {
                 System.IO.File.WriteAllBytes(file, new byte[] { (byte)'a', (byte)'b', (byte)'c' });
-                EqualString("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", UpdateService.ComputeSha256Hex(file));
+                EqualString("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", new Sha256FileHasher().ComputeSha256Hex(file));
             }
             finally { if (System.IO.File.Exists(file)) System.IO.File.Delete(file); }
         }
 
         private static void SilentInstallArgsAreCorrect()
         {
-            string args = UpdateService.BuildSilentInstallArgs("C:\\Software\\WindowResizer\\");
+            string args = PowerShellUpdateInstaller.BuildSilentInstallArgs("C:\\Software\\WindowResizer\\");
             AssertTrue(args.Contains("/VERYSILENT"));
             AssertTrue(args.Contains("/SUPPRESSMSGBOXES"));
             AssertTrue(args.Contains("/NORESTART"));
@@ -405,7 +421,7 @@ namespace WindowResizerTests
 
         private static void ApplyScriptHasSafeFallback()
         {
-            string script = MainForm.BuildApplyScript(4321, "C:\\Temp\\setup.exe", "C:\\Apps\\WR", "C:\\Apps\\WR\\WindowResizer.exe", "C:\\Temp\\log.txt");
+            string script = PowerShellUpdateInstaller.BuildApplyScript(4321, "C:\\Temp\\setup.exe", "C:\\Apps\\WR", "C:\\Apps\\WR\\WindowResizer.exe", "C:\\Temp\\log.txt");
             AssertTrue(script.Contains("4321"));
             AssertTrue(script.Contains("ExitCode") || script.Contains("$rc"));
             AssertTrue(script.Contains("WindowResizer.exe"));
@@ -493,6 +509,26 @@ namespace WindowResizerTests
                 system.RestoreForAction(window.Handle);
                 Application.DoEvents();
                 AssertTrue(window.WindowState == FormWindowState.Normal);
+            }
+        }
+
+        private static void MainFormConstructsWithWiredServices()
+        {
+            string executablePath = "C:\\Apps\\WR\\WindowResizer.exe";
+            UpdateSettings settings = new UpdateSettings("0.2.4", "/lsl1931/window-resizer",
+                "WindowResizer-Setup-", "C:\\Apps\\WR", executablePath);
+            UpdateService updateService = new UpdateService(settings,
+                new GitHubReleaseSource(settings.CurrentVersion),
+                new HttpUpdateDownloader(settings.CurrentVersion),
+                new Sha256FileHasher(),
+                new PowerShellUpdateInstaller(settings.InstallDirectory, settings.RestartExecutablePath));
+            using (Form form = new MainForm(
+                new WindowAdjustmentService(new Win32WindowSystem()),
+                new ShellIconCache(),
+                updateService))
+            {
+                AssertTrue(form.Text == "窗口分辨率助手");
+                AssertTrue(form.Controls.Count > 0);
             }
         }
 
