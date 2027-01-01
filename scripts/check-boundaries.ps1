@@ -33,6 +33,7 @@ $allViolations = @()
 $domainFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Domain') -Recurse -Filter '*.cs' -File | ForEach-Object { $_.FullName })
 $applicationFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Application') -Recurse -Filter '*.cs' -File | ForEach-Object { $_.FullName })
 $platformUpdateFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Platform\Updates') -Recurse -Filter '*.cs' -File | ForEach-Object { $_.FullName })
+$platformSettingsFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Platform\Settings') -Recurse -Filter '*.cs' -File | ForEach-Object { $_.FullName })
 $platformWindowsFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Platform\Windows') -Recurse -Filter '*.cs' -File | ForEach-Object { $_.FullName })
 $hostFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Host') -Recurse -Filter '*.cs' -File | ForEach-Object { $_.FullName })
 $presentationFiles = @((Join-Path $root 'src\WindowResizer.cs'))
@@ -61,6 +62,13 @@ $allViolations += @(Check-Forbidden -Files $applicationFiles -Module 'Applicatio
 
 $uiTypeRule = '\b(MainForm|Palette|UiSnapshot|UiStateLogic|WindowItem|ActionButton|SwitchCheck|BufferedListView)\b'
 $allViolations += @(Check-Forbidden -Files $platformUpdateFiles -Module 'Platform.Updates' -Patterns @(
+    '\bSystem\.Windows\.Forms\b',
+    '\bWindowResizer\.Host\b',
+    '\busing\s+WindowResizer\s*;',
+    $uiTypeRule
+))
+
+$allViolations += @(Check-Forbidden -Files $platformSettingsFiles -Module 'Platform.Settings' -Patterns @(
     '\bSystem\.Windows\.Forms\b',
     '\bWindowResizer\.Host\b',
     '\busing\s+WindowResizer\s*;',

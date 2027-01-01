@@ -6,6 +6,7 @@ using System.Threading;
 using System.Reflection;
 using System.Windows.Forms;
 using WindowResizer.Application.Ports;
+using WindowResizer.Application.Preferences;
 using WindowResizer.Application.Updating;
 using WindowResizer.Application.WindowAdjustment;
 using WindowResizer.Domain;
@@ -2077,6 +2078,7 @@ namespace WindowResizer
         private readonly WindowAdjustmentService windowService;
         private readonly IWindowIconSource iconSource;
         private readonly UpdateService updateService;
+        private readonly UserPreferences preferences;
         private static readonly Size[] Presets43 =
         {
             new Size(1920, 1440), new Size(1600, 1200), new Size(1280, 960)
@@ -2130,11 +2132,14 @@ namespace WindowResizer
         private Font iconFallbackFont = Ui.Font(10F, FontStyle.Bold);
 
         internal MainForm(WindowAdjustmentService windowService, IWindowIconSource iconSource,
-            UpdateService updateService)
+            UpdateService updateService, UserPreferences preferences)
         {
             this.windowService = windowService;
             this.iconSource = iconSource;
             this.updateService = updateService;
+            this.preferences = preferences;
+            centerCheck.Checked = preferences.CenterAfterResize;
+            centerCheck.SyncImmediate();
             Text = "窗口分辨率助手";
             ClientSize = new Size(1040, 676);
             MinimumSize = new Size(920, 640);
@@ -2178,6 +2183,15 @@ namespace WindowResizer
                 // 手动拨动开关时清掉“已填入 1920×1080”之类的瞬时提示，换成当前目标说明
                 actionMessage = "";
                 actionIsError = false;
+                try
+                {
+                    preferences.SetCenterAfterResize(centerCheck.Checked);
+                }
+                catch (Exception ex)
+                {
+                    SetStatus("未能保存居中设置：" + ex.Message, true);
+                    return;
+                }
                 ApplyResolvedState();
             };
             widthInput.TextChanged += delegate { OnInputTextChanged(); };

@@ -1,13 +1,18 @@
 ﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
+using System.Reflection;
 using System.Windows.Forms;
 using WindowResizer;
+using WindowResizer.Application.Ports;
+using WindowResizer.Application.Preferences;
 using WindowResizer.Application.Updating;
 using WindowResizer.Application.WindowAdjustment;
 using WindowResizer.Domain;
 using WindowResizer.Presentation.Controls;
 using WindowResizer.Platform.Windows;
+using WindowResizer.Platform.Settings;
 using WindowResizer.Platform.Updates;
 
 namespace WindowResizerTests
@@ -57,6 +62,8 @@ namespace WindowResizerTests
             Run("读取已最大化窗口的尺寸不会把它还原变小", ReadingMaximizedWindowBoundsDoesNotRestoreIt);
             Run("主窗口能用真实依赖构造而不访问网络或改动窗口", MainFormConstructsWithWiredServices);
             Run("目标预览能绘制空、正常和越界状态", ResizePreviewDrawsAllStates);
+            Run("居中开关：保存后重新创建仍然记得", CenterPreferencePersistsAcrossInstances);
+            Run("主窗口：启动时恢复居中开关并写回新选择", MainFormRestoresAndSavesCenterPreference);
             Console.WriteLine(failures == 0 ? "PASS" : "FAIL " + failures);
             return failures == 0 ? 0 : 1;
         }
@@ -516,22 +523,79 @@ namespace WindowResizerTests
 
         private static void MainFormConstructsWithWiredServices()
         {
+            using (MainForm form = CreateMainForm(
+                new UserPreferences(new MemoryUserPreferencesStore())))
+            {
+                AssertTrue(form.Text == "窗口分辨率助手");
+                AssertTrue(form.Controls.Count > 0);
+            }
+        }
+
+        private static void CenterPreferencePersistsAcrossInstances()
+        {
+            string directory = Path.Combine(Path.GetTempPath(),
+                "wrs-settings-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                string settingsPath = Path.Combine(directory, "settings.ini");
+                UserPreferences first = new UserPreferences(
+                    new IniUserPreferencesStore(settingsPath));
+                AssertTrue(!first.CenterAfterResize);
+
+                first.SetCenterAfterResize(true);
+                UserPreferences second = new UserPreferences(
+                    new IniUserPreferencesStore(settingsPath));
+                AssertTrue(second.CenterAfterResize);
+
+                second.SetCenterAfterResize(false);
+                UserPreferences third = new UserPreferences(
+                    new IniUserPreferencesStore(settingsPath));
+                AssertTrue(!third.CenterAfterResize);
+
+                File.WriteAllText(settingsPath, "centerAfterResize=not-a-bool");
+                UserPreferences invalid = new UserPreferences(
+                    new IniUserPreferencesStore(settingsPath));
+                AssertTrue(!invalid.CenterAfterResize);
+            }
+            finally
+            {
+                if (Directory.Exists(directory)) Directory.Delete(directory, true);
+            }
+        }
+
+        private static void MainFormRestoresAndSavesCenterPreference()
+        {
+            MemoryUserPreferencesStore store = new MemoryUserPreferencesStore();
+            store.Value = true;
+            using (MainForm form = CreateMainForm(new UserPreferences(store)))
+            {
+                SwitchCheck center = (SwitchCheck)typeof(MainForm).GetField("centerCheck",
+                    BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                AssertTrue(center.Checked);
+
+                center.Checked = false;
+                AssertTrue(!store.Value);
+                AssertTrue(!new UserPreferences(store).CenterAfterResize);
+            }
+        }
+
+        private static MainForm CreateMainForm(UserPreferences preferences)
+        {
             string executablePath = "C:\\Apps\\WR\\WindowResizer.exe";
-            UpdateSettings settings = new UpdateSettings("0.2.4", "/lsl1931/window-resizer",
-                "WindowResizer-Setup-", "C:\\Apps\\WR", executablePath);
+            UpdateSettings settings = new UpdateSettings(BuildInfo.CurrentVersion,
+                "/lsl1931/window-resizer", "WindowResizer-Setup-",
+                "C:\\Apps\\WR", executablePath);
             UpdateService updateService = new UpdateService(settings,
                 new GitHubReleaseSource(settings.CurrentVersion),
                 new HttpUpdateDownloader(settings.CurrentVersion),
                 new Sha256FileHasher(),
                 new PowerShellUpdateInstaller(settings.InstallDirectory, settings.RestartExecutablePath));
-            using (Form form = new MainForm(
+            return new MainForm(
                 new WindowAdjustmentService(new Win32WindowSystem()),
                 new ShellIconCache(),
-                updateService))
-            {
-                AssertTrue(form.Text == "窗口分辨率助手");
-                AssertTrue(form.Controls.Count > 0);
-            }
+                updateService,
+                preferences);
         }
 
         private static void ResizePreviewDrawsAllStates()
@@ -568,6 +632,21 @@ namespace WindowResizerTests
         {
             if (expected != actual)
                 throw new Exception("expected \"" + expected + "\", got \"" + actual + "\"");
+        }
+    }
+
+    internal sealed class MemoryUserPreferencesStore : IUserPreferencesStore
+    {
+        public bool Value;
+
+        public bool LoadCenterAfterResize()
+        {
+            return Value;
+        }
+
+        public void SaveCenterAfterResize(bool enabled)
+        {
+            Value = enabled;
         }
     }
 }

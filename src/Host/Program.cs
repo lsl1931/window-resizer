@@ -3,8 +3,10 @@ using System;
 using System.IO;
 using WindowResizer;
 using WindowResizer.Application.Ports;
+using WindowResizer.Application.Preferences;
 using WindowResizer.Application.Updating;
 using WindowResizer.Application.WindowAdjustment;
+using WindowResizer.Platform.Settings;
 using WindowResizer.Platform.Updates;
 using WindowResizer.Platform.Windows;
 using FormsApplication = System.Windows.Forms.Application;
@@ -36,8 +38,9 @@ namespace WindowResizer.Host
                 new HttpUpdateDownloader(settings.CurrentVersion),
                 new Sha256FileHasher(),
                 new PowerShellUpdateInstaller(settings.InstallDirectory, settings.RestartExecutablePath));
+            UserPreferences preferences = new UserPreferences(new IniUserPreferencesStore());
 
-            FormsApplication.Run(new MainForm(windowService, iconSource, updateService));
+            FormsApplication.Run(new MainForm(windowService, iconSource, updateService, preferences));
         }
     }
 }
