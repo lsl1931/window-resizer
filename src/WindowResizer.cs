@@ -3179,7 +3179,7 @@ namespace WindowResizer
             updateButton.Text = "检查更新";
             if (!string.IsNullOrEmpty(error))
             {
-                SetStatus("检查更新失败：网络连接异常，请稍后重试", true);
+                SetStatus("检查更新失败：暂时无法连接 GitHub，或请求过于频繁，请稍后重试", true);
                 return;
             }
             if (result == null || result.Status == UpdateCheckStatus.Unreadable ||

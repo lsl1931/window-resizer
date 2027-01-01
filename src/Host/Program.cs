@@ -34,7 +34,7 @@ namespace WindowResizer.Host
                 "/lsl1931/window-resizer", "WindowResizer-Setup-",
                 Path.GetDirectoryName(executablePath), executablePath);
             UpdateService updateService = new UpdateService(settings,
-                new GitHubReleaseSource(settings.CurrentVersion),
+                new GitHubReleaseSource(settings),
                 new HttpUpdateDownloader(settings.CurrentVersion),
                 new Sha256FileHasher(),
                 new PowerShellUpdateInstaller(settings.InstallDirectory, settings.RestartExecutablePath));

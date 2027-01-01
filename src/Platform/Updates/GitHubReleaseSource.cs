@@ -11,13 +11,33 @@ namespace WindowResizer.Platform.Updates
         private const string LatestReleaseUrl =
             "https://api.github.com/repos/lsl1931/window-resizer/releases/latest";
         private readonly string currentVersion;
+        private readonly GitHubWebReleaseFallback webFallback;
 
-        public GitHubReleaseSource(string currentVersion)
+        public GitHubReleaseSource(UpdateSettings settings)
         {
-            this.currentVersion = currentVersion;
+            currentVersion = settings.CurrentVersion;
+            webFallback = new GitHubWebReleaseFallback(settings.RepositoryPath,
+                settings.AssetNamePrefix, settings.CurrentVersion);
         }
 
         public ReleaseInfo FetchLatest()
+        {
+            try
+            {
+                ReleaseInfo parsed = FetchFromApi();
+                if (parsed != null) return parsed;
+                return webFallback.FetchLatest();
+            }
+            catch (WebException ex)
+            {
+                bool canFallback = CanFallback(ex);
+                if (ex.Response != null) ex.Response.Close();
+                if (!canFallback) throw;
+                return webFallback.FetchLatest();
+            }
+        }
+
+        private ReleaseInfo FetchFromApi()
         {
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(LatestReleaseUrl);
@@ -32,6 +52,14 @@ namespace WindowResizer.Platform.Updates
             {
                 return GitHubReleaseJson.Parse(reader.ReadToEnd());
             }
+        }
+
+        private static bool CanFallback(WebException exception)
+        {
+            HttpWebResponse response = exception.Response as HttpWebResponse;
+            if (response == null) return false;
+            int status = (int)response.StatusCode;
+            return status == 403 || status == 429 || (status >= 500 && status <= 599);
         }
     }
 }

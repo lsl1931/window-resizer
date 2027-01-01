@@ -64,6 +64,7 @@ namespace WindowResizerTests
             Run("目标预览能绘制空、正常和越界状态", ResizePreviewDrawsAllStates);
             Run("居中开关：保存后重新创建仍然记得", CenterPreferencePersistsAcrossInstances);
             Run("主窗口：启动时恢复居中开关并写回新选择", MainFormRestoresAndSavesCenterPreference);
+            Run("更新回退：能从官方发布页读出标签、安装包和指纹", GitHubWebFallbackParsesReleasePages);
             Console.WriteLine(failures == 0 ? "PASS" : "FAIL " + failures);
             return failures == 0 ? 0 : 1;
         }
@@ -587,7 +588,7 @@ namespace WindowResizerTests
                 "/lsl1931/window-resizer", "WindowResizer-Setup-",
                 "C:\\Apps\\WR", executablePath);
             UpdateService updateService = new UpdateService(settings,
-                new GitHubReleaseSource(settings.CurrentVersion),
+                new GitHubReleaseSource(settings),
                 new HttpUpdateDownloader(settings.CurrentVersion),
                 new Sha256FileHasher(),
                 new PowerShellUpdateInstaller(settings.InstallDirectory, settings.RestartExecutablePath));
@@ -596,6 +597,38 @@ namespace WindowResizerTests
                 new ShellIconCache(),
                 updateService,
                 preferences);
+        }
+
+        private static void GitHubWebFallbackParsesReleasePages()
+        {
+            string repository = "/lsl1931/window-resizer";
+            EqualString("v0.3.1", GitHubWebReleaseFallback.ExtractTag(
+                new Uri("https://github.com/lsl1931/window-resizer/releases/tag/v0.3.1"),
+                repository));
+            AssertTrue(GitHubWebReleaseFallback.ExtractTag(
+                new Uri("https://github.com/lsl1931/window-resizer/releases/tag/not-a-version"),
+                repository) == null);
+            AssertTrue(GitHubWebReleaseFallback.ExtractTag(
+                new Uri("https://evil.example/lsl1931/window-resizer/releases/tag/v0.3.1"),
+                repository) == null);
+
+            string digest = "adc7888545b8ce3d4c5ee5d7fe39368a355f20388b170cc8356dd9a0ff16c699";
+            string html = "<li><a href=\"/lsl1931/window-resizer/releases/download/v0.3.1/" +
+                "WindowResizer-Setup-0.3.1.exe\"><span>WindowResizer-Setup-0.3.1.exe</span></a>" +
+                "<span>sha256:" + digest + "</span></li>";
+            ReleaseAssetCandidate asset = GitHubWebReleaseFallback.ParseAsset(html, "v0.3.1",
+                "WindowResizer-Setup-0.3.1.exe", repository);
+            AssertTrue(asset != null);
+            EqualString("https://github.com/lsl1931/window-resizer/releases/download/v0.3.1/" +
+                "WindowResizer-Setup-0.3.1.exe", asset.DownloadUrl);
+            EqualString("sha256:" + digest, asset.Digest);
+
+            AssertTrue(GitHubWebReleaseFallback.ParseAsset(
+                "<li><a href=\"/lsl1931/window-resizer/releases/download/v0.3.1/" +
+                "WindowResizer-Setup-0.3.1.exe\">installer</a></li>",
+                "v0.3.1", "WindowResizer-Setup-0.3.1.exe", repository) == null);
+            AssertTrue(GitHubWebReleaseFallback.ParseAsset(html, "v0.3.1",
+                "WindowResizer-Setup-9.9.9.exe", repository) == null);
         }
 
         private static void ResizePreviewDrawsAllStates()
