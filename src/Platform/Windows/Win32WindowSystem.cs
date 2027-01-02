@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -14,6 +14,7 @@ namespace WindowResizer.Platform.Windows
     {
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TOOLWINDOW = 0x80;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
         private const uint WM_NULL = 0;
         private const uint SMTO_ABORTIFHUNG = 2;
         private const uint SWP_NOZORDER = 4;
@@ -40,6 +41,12 @@ namespace WindowResizer.Platform.Windows
         private static extern int GetWindowLong(IntPtr hwnd, int index);
         [DllImport("user32.dll")]
         private static extern IntPtr GetShellWindow();
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int maxCount);
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentProcessId();
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
         [DllImport("user32.dll")]
@@ -113,6 +120,84 @@ namespace WindowResizer.Platform.Windows
         public Rectangle WorkArea(IntPtr window)
         {
             return Screen.FromHandle(window).WorkingArea;
+        }
+
+        public IntPtr ForegroundWindow()
+        {
+            return GetForegroundWindow();
+        }
+
+        public string WindowTitle(IntPtr window)
+        {
+            if (window == IntPtr.Zero) return "";
+            int length = GetWindowTextLength(window);
+            if (length <= 0) return "";
+            StringBuilder title = new StringBuilder(length + 1);
+            GetWindowText(window, title, title.Capacity);
+            return title.ToString();
+        }
+
+        public WindowKind ClassifyWindow(IntPtr window, IntPtr ownWindow)
+        {
+            if (window == IntPtr.Zero || !IsWindow(window)) return WindowKind.Missing;
+            if (window == ownWindow) return WindowKind.OwnWindow;
+            uint processId;
+            GetWindowThreadProcessId(window, out processId);
+            if (processId == GetCurrentProcessId()) return WindowKind.OwnWindow;
+            if (IsShellWindow(window, processId)) return WindowKind.SystemShell;
+            if (!IsWindowVisible(window)) return WindowKind.NonAppWindow;
+            if (IsCloaked(window)) return WindowKind.NonAppWindow;
+            if ((GetWindowLong(window, GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0)
+                return WindowKind.NonAppWindow;
+            if (GetWindowTextLength(window) == 0) return WindowKind.NonAppWindow;
+            RECT rect;
+            if (!GetWindowRect(window, out rect)) return WindowKind.NonAppWindow;
+            if (rect.Right - rect.Left <= 0 || rect.Bottom - rect.Top <= 0) return WindowKind.NonAppWindow;
+            return WindowKind.AppWindow;
+        }
+
+        private static bool IsShellWindow(IntPtr window, uint processId)
+        {
+            if (window == GetShellWindow()) return true;
+            string className = ClassName(window);
+            switch (className)
+            {
+                case "Progman":
+                case "WorkerW":
+                case "Shell_TrayWnd":
+                case "Shell_SecondaryTrayWnd":
+                case "ApplicationManager_ImmersiveShellWindow":
+                case "MultitaskingViewFrame":
+                case "ForegroundStaging":
+                case "TaskListThumbnailWnd":
+                case "XamlExplorerHostIslandWindow":
+                case "Windows.Internal.Shell.TabProxyWindow":
+                case "DV2ControlHost":
+                case "EdgeUiInputTopWndClass":
+                    return true;
+            }
+            string processName = "";
+            try { processName = Process.GetProcessById((int)processId).ProcessName; }
+            catch { }
+            switch (processName)
+            {
+                case "StartMenuExperienceHost":
+                case "SearchHost":
+                case "ShellExperienceHost":
+                case "LockApp":
+                case "TextInputHost":
+                case "ScreenClippingHost":
+                case "ShellHost":
+                    return true;
+            }
+            return false;
+        }
+
+        private static string ClassName(IntPtr window)
+        {
+            StringBuilder name = new StringBuilder(256);
+            int length = GetClassName(window, name, name.Capacity);
+            return length > 0 ? name.ToString(0, length) : "";
         }
 
         public bool IsResponsive(IntPtr window)

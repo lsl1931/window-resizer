@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
@@ -64,6 +65,20 @@ namespace WindowResizerTests
             Run("目标预览能绘制空、正常和越界状态", ResizePreviewDrawsAllStates);
             Run("居中开关：保存后重新创建仍然记得", CenterPreferencePersistsAcrossInstances);
             Run("主窗口：启动时恢复居中开关并写回新选择", MainFormRestoresAndSavesCenterPreference);
+            Run("快捷键组合：解析、显示与合法性规则", HotKeyGestureRules);
+            Run("偏好设置：快捷键与托盘提示一起保存并恢复", HotKeyAndTrayPreferencesPersistTogether);
+            Run("偏好设置：非法快捷键按未设置处理", InvalidHotKeyPreferenceIsTreatedAsUnset);
+            Run("全局快捷键：重复注册同一组合返回被占用且释放后可恢复", RealGlobalHotKeyReportsConflictAndReleases);
+            Run("全局快捷键录入：钩子吞掉修饰键后仍能正确识别修饰键", HotKeyCaptureTracksModifiers);
+            Run("单实例：同一时间只能有一个持有者", SingleInstanceGuardOnlyOneOwner);
+            Run("主窗口：启动时注册已保存的快捷键并显示", MainFormRegistersSavedHotKey);
+            Run("主窗口：启动时快捷键被占用则标明未生效", MainFormMarksOccupiedHotKey);
+            Run("主窗口：录制新快捷键成功后保存并立即生效", MainFormRecordsHotKey);
+            Run("主窗口：录制时不合规或被占用则保留旧快捷键，Esc 取消恢复", MainFormKeepsOldHotKeyWhenOccupied);
+            Run("主窗口：清除快捷键后不再注册并保存为空", MainFormClearsHotKey);
+            Run("主窗口：按快捷键居中前台窗口且不改选中项和输入", MainFormHotKeyCentersForegroundAndSyncsWithoutChangingSelection);
+            Run("主窗口：前台是本工具时按快捷键不移动", MainFormHotKeyIgnoresOwnForeground);
+            Run("主窗口：关闭按钮收起到托盘，托盘退出才真正关闭", MainFormClosesToTrayAndExitsFromTrayMenu);
             Run("更新回退：能从官方发布页读出标签、安装包和指纹", GitHubWebFallbackParsesReleasePages);
             Console.WriteLine(failures == 0 ? "PASS" : "FAIL " + failures);
             return failures == 0 ? 0 : 1;
@@ -568,7 +583,7 @@ namespace WindowResizerTests
         private static void MainFormRestoresAndSavesCenterPreference()
         {
             MemoryUserPreferencesStore store = new MemoryUserPreferencesStore();
-            store.Value = true;
+            store.Stored.CenterAfterResize = true;
             using (MainForm form = CreateMainForm(new UserPreferences(store)))
             {
                 SwitchCheck center = (SwitchCheck)typeof(MainForm).GetField("centerCheck",
@@ -576,12 +591,24 @@ namespace WindowResizerTests
                 AssertTrue(center.Checked);
 
                 center.Checked = false;
-                AssertTrue(!store.Value);
+                AssertTrue(!store.Stored.CenterAfterResize);
                 AssertTrue(!new UserPreferences(store).CenterAfterResize);
             }
         }
 
         private static MainForm CreateMainForm(UserPreferences preferences)
+        {
+            return CreateMainFormWithFakes(new FakeWindowSystem(), new FakeGlobalHotKey(), preferences, false);
+        }
+
+        private static MainForm CreateMainFormWithFakes(FakeWindowSystem windows, FakeGlobalHotKey hotKey,
+            UserPreferences preferences)
+        {
+            return CreateMainFormWithFakes(windows, hotKey, preferences, true);
+        }
+
+        private static MainForm CreateMainFormWithFakes(FakeWindowSystem windows, FakeGlobalHotKey hotKey,
+            UserPreferences preferences, bool useFakeWindows)
         {
             string executablePath = "C:\\Apps\\WR\\WindowResizer.exe";
             UpdateSettings settings = new UpdateSettings(BuildInfo.CurrentVersion,
@@ -592,11 +619,15 @@ namespace WindowResizerTests
                 new HttpUpdateDownloader(settings.CurrentVersion),
                 new Sha256FileHasher(),
                 new PowerShellUpdateInstaller(settings.InstallDirectory, settings.RestartExecutablePath));
+            WindowAdjustmentService service = useFakeWindows
+                ? new WindowAdjustmentService(windows)
+                : new WindowAdjustmentService(new Win32WindowSystem());
             return new MainForm(
-                new WindowAdjustmentService(new Win32WindowSystem()),
+                service,
                 new ShellIconCache(),
                 updateService,
-                preferences);
+                preferences,
+                hotKey);
         }
 
         private static void GitHubWebFallbackParsesReleasePages()
@@ -629,6 +660,409 @@ namespace WindowResizerTests
                 "v0.3.1", "WindowResizer-Setup-0.3.1.exe", repository) == null);
             AssertTrue(GitHubWebReleaseFallback.ParseAsset(html, "v0.3.1",
                 "WindowResizer-Setup-9.9.9.exe", repository) == null);
+        }
+
+        private static void HotKeyGestureRules()
+        {
+            HotKeyGesture gesture;
+            AssertTrue(HotKeyGesture.TryParse("Alt+W", out gesture));
+            AssertTrue(gesture.Modifiers == HotKeyModifiers.Alt);
+            Equal(0x57, gesture.KeyCode);
+            EqualString("Alt+W", gesture.Display);
+
+            AssertTrue(HotKeyGesture.TryParse("ctrl+shift+f12", out gesture));
+            EqualString("Ctrl+Shift+F12", gesture.Display);
+            AssertTrue(HotKeyGesture.TryParse("Win+Left", out gesture));
+            EqualString("Win+Left", gesture.Display);
+
+            AssertTrue(!HotKeyGesture.TryParse("W", out gesture));
+            AssertTrue(!HotKeyGesture.TryParse("Shift+W", out gesture));
+            AssertTrue(!HotKeyGesture.TryParse("Ctrl+Alt", out gesture));
+            AssertTrue(!HotKeyGesture.TryParse("Alt+Esc", out gesture));
+            AssertTrue(!HotKeyGesture.TryParse("Alt+Alt+W", out gesture));
+            AssertTrue(!HotKeyGesture.TryParse("", out gesture));
+            AssertTrue(!HotKeyGesture.TryParse("Hyper+W", out gesture));
+            AssertTrue(!HotKeyGesture.TryParse("Alt+W+Q", out gesture));
+            AssertTrue(!HotKeyGesture.TryCreate(HotKeyModifiers.None, 0x57, out gesture));
+            AssertTrue(!HotKeyGesture.TryCreate(HotKeyModifiers.Alt, 0x1B, out gesture));
+            AssertTrue(HotKeyGesture.TryCreate(HotKeyModifiers.Control | HotKeyModifiers.Alt, 0x51, out gesture));
+            EqualString("Ctrl+Alt+Q", gesture.Display);
+        }
+
+        private static void HotKeyAndTrayPreferencesPersistTogether()
+        {
+            string directory = Path.Combine(Path.GetTempPath(),
+                "wrs-hotkey-settings-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                string settingsPath = Path.Combine(directory, "settings.ini");
+                HotKeyGesture gesture;
+                AssertTrue(HotKeyGesture.TryParse("Alt+W", out gesture));
+                UserPreferences first = new UserPreferences(new IniUserPreferencesStore(settingsPath));
+                AssertTrue(!first.CenterHotKey.HasValue);
+                AssertTrue(!first.TrayHintShown);
+
+                first.SetCenterHotKey(gesture);
+                first.MarkTrayHintShown();
+                first.SetCenterAfterResize(true);
+
+                UserPreferences second = new UserPreferences(new IniUserPreferencesStore(settingsPath));
+                AssertTrue(second.CenterHotKey.HasValue);
+                EqualString("Alt+W", second.CenterHotKey.Value.Display);
+                AssertTrue(second.TrayHintShown);
+                AssertTrue(second.CenterAfterResize);
+
+                second.SetCenterHotKey(null);
+                UserPreferences third = new UserPreferences(new IniUserPreferencesStore(settingsPath));
+                AssertTrue(!third.CenterHotKey.HasValue);
+                AssertTrue(third.TrayHintShown);
+                AssertTrue(third.CenterAfterResize);
+            }
+            finally
+            {
+                if (Directory.Exists(directory)) Directory.Delete(directory, true);
+            }
+        }
+
+        private static void InvalidHotKeyPreferenceIsTreatedAsUnset()
+        {
+            string directory = Path.Combine(Path.GetTempPath(),
+                "wrs-hotkey-invalid-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                string settingsPath = Path.Combine(directory, "settings.ini");
+                File.WriteAllText(settingsPath,
+                    "centerAfterResize=true\r\ncenterHotKey=Not+A+HotKey\r\ntrayHintShown=true\r\n");
+                UserPreferences preferences = new UserPreferences(
+                    new IniUserPreferencesStore(settingsPath));
+                AssertTrue(!preferences.CenterHotKey.HasValue);
+                AssertTrue(preferences.CenterAfterResize);
+                AssertTrue(preferences.TrayHintShown);
+            }
+            finally
+            {
+                if (Directory.Exists(directory)) Directory.Delete(directory, true);
+            }
+        }
+
+        private static void RealGlobalHotKeyReportsConflictAndReleases()
+        {
+            HotKeyGesture gesture;
+            AssertTrue(HotKeyGesture.TryCreate(
+                HotKeyModifiers.Control | HotKeyModifiers.Alt | HotKeyModifiers.Shift, 0x87, out gesture));
+            using (Win32GlobalHotKey first = new Win32GlobalHotKey())
+            using (Win32GlobalHotKey second = new Win32GlobalHotKey())
+            {
+                AssertTrue(first.Register(gesture) == HotKeyRegistrationStatus.Success);
+                AssertTrue(second.Register(gesture) == HotKeyRegistrationStatus.Occupied);
+                first.Unregister();
+                AssertTrue(second.Register(gesture) == HotKeyRegistrationStatus.Success);
+                second.Unregister();
+            }
+        }
+
+        private static void SingleInstanceGuardOnlyOneOwner()
+        {
+            string name = "Local\\WindowResizer.Test." + Guid.NewGuid().ToString("N");
+            using (SingleInstanceGuard first = SingleInstanceGuard.Acquire(name))
+            {
+                AssertTrue(first.IsFirstInstance);
+                using (SingleInstanceGuard second = SingleInstanceGuard.Acquire(name))
+                {
+                    AssertTrue(!second.IsFirstInstance);
+                }
+            }
+            using (SingleInstanceGuard third = SingleInstanceGuard.Acquire(name))
+            {
+                AssertTrue(third.IsFirstInstance);
+            }
+        }
+
+        private static void HotKeyCaptureTracksModifiers()
+        {
+            const int WM_KEYDOWN = 0x0100;
+            const int WM_KEYUP = 0x0101;
+            const int WM_SYSKEYDOWN = 0x0104;
+            const int WM_SYSKEYUP = 0x0105;
+            using (Win32GlobalHotKey hotKey = new Win32GlobalHotKey())
+            {
+                HotKeyCaptureEventArgs captured = null;
+                hotKey.CaptureCompleted += delegate(object sender, HotKeyCaptureEventArgs e) { captured = e; };
+
+                // Alt 按下被钩子吞掉，不会进入窗口消息；随后按 W 仍必须带上 Alt
+                hotKey.BeginCaptureForTest();
+                hotKey.SimulateKeyEventForTest(WM_SYSKEYDOWN, 0xA4);
+                AssertTrue(captured == null);
+                hotKey.SimulateKeyEventForTest(WM_SYSKEYDOWN, 0x57);
+                AssertTrue(captured != null);
+                AssertTrue(!captured.Cancelled);
+                AssertTrue(captured.Modifiers == HotKeyModifiers.Alt);
+                Equal(0x57, captured.KeyCode);
+
+                // 左 Ctrl + 左 Shift + F，且已抬起的 Alt 不能残留
+                captured = null;
+                hotKey.BeginCaptureForTest();
+                hotKey.SimulateKeyEventForTest(WM_KEYDOWN, 0xA2);
+                hotKey.SimulateKeyEventForTest(WM_KEYDOWN, 0xA0);
+                hotKey.SimulateKeyEventForTest(WM_SYSKEYUP, 0xA4);
+                hotKey.SimulateKeyEventForTest(WM_KEYDOWN, 0x46);
+                AssertTrue(captured != null);
+                AssertTrue(captured.Modifiers == (HotKeyModifiers.Control | HotKeyModifiers.Shift));
+                Equal(0x46, captured.KeyCode);
+
+                // Esc 始终取消
+                captured = null;
+                hotKey.BeginCaptureForTest();
+                hotKey.SimulateKeyEventForTest(WM_KEYDOWN, 0x1B);
+                AssertTrue(captured != null && captured.Cancelled);
+
+                // 普通单键原样上报，由上层判为不合规
+                captured = null;
+                hotKey.BeginCaptureForTest();
+                hotKey.SimulateKeyEventForTest(WM_KEYDOWN, 0x57);
+                AssertTrue(captured != null && !captured.Cancelled);
+                AssertTrue(captured.Modifiers == HotKeyModifiers.None);
+                Equal(0x57, captured.KeyCode);
+            }
+        }
+
+        private static void MainFormRegistersSavedHotKey()
+        {
+            MemoryUserPreferencesStore store = new MemoryUserPreferencesStore();
+            store.Stored.CenterHotKey = "Alt+W";
+            FakeGlobalHotKey hotKey = new FakeGlobalHotKey();
+            using (MainForm form = CreateMainFormWithFakes(new FakeWindowSystem(), hotKey,
+                new UserPreferences(store)))
+            {
+                AssertTrue(hotKey.Registered.HasValue);
+                EqualString("Alt+W", hotKey.Registered.Value.Display);
+                EqualString("快捷键 Alt+W", ReadField<ActionButton>(form, "hotKeyButton").Text);
+            }
+            AssertTrue(hotKey.Disposed);
+        }
+
+        private static void MainFormMarksOccupiedHotKey()
+        {
+            MemoryUserPreferencesStore store = new MemoryUserPreferencesStore();
+            store.Stored.CenterHotKey = "Alt+W";
+            FakeGlobalHotKey hotKey = new FakeGlobalHotKey();
+            hotKey.RegisterResult = HotKeyRegistrationStatus.Occupied;
+            using (MainForm form = CreateMainFormWithFakes(new FakeWindowSystem(), hotKey,
+                new UserPreferences(store)))
+            {
+                AssertTrue(!hotKey.Registered.HasValue);
+                EqualString("快捷键 Alt+W（未生效）", ReadField<ActionButton>(form, "hotKeyButton").Text);
+                EqualString("Alt+W", store.Stored.CenterHotKey);
+            }
+        }
+
+        private static void MainFormRecordsHotKey()
+        {
+            MemoryUserPreferencesStore store = new MemoryUserPreferencesStore();
+            FakeGlobalHotKey hotKey = new FakeGlobalHotKey();
+            using (MainForm form = CreateMainFormWithFakes(new FakeWindowSystem(), hotKey,
+                new UserPreferences(store)))
+            {
+                form.Show();
+                Application.DoEvents();
+                ActionButton button = ReadField<ActionButton>(form, "hotKeyButton");
+                ActionButton clear = ReadField<ActionButton>(form, "clearHotKeyButton");
+                EqualString("快捷键 未设置", button.Text);
+                AssertTrue(!clear.Visible);
+                AssertTrue(hotKey.RegisterCalls.Count == 0);
+
+                ClickControl(button);
+                AssertTrue(hotKey.Capturing);
+                AssertTrue(button.Text.Contains("请按新组合键"));
+                AssertTrue(clear.Visible);
+                AssertTrue(ReadField<Label>(form, "statusText").Text.Contains("至少包含 Ctrl"));
+
+                hotKey.CompleteCapture(HotKeyModifiers.Alt, 0x57);
+                AssertTrue(hotKey.Registered.HasValue);
+                EqualString("Alt+W", hotKey.Registered.Value.Display);
+                EqualString("Alt+W", store.Stored.CenterHotKey);
+                EqualString("快捷键 Alt+W", button.Text);
+                AssertTrue(!clear.Visible);
+                AssertTrue(!hotKey.Capturing);
+            }
+        }
+
+        private static void MainFormKeepsOldHotKeyWhenOccupied()
+        {
+            MemoryUserPreferencesStore store = new MemoryUserPreferencesStore();
+            store.Stored.CenterHotKey = "Alt+W";
+            FakeGlobalHotKey hotKey = new FakeGlobalHotKey();
+            using (MainForm form = CreateMainFormWithFakes(new FakeWindowSystem(), hotKey,
+                new UserPreferences(store)))
+            {
+                ActionButton button = ReadField<ActionButton>(form, "hotKeyButton");
+                Label status = ReadField<Label>(form, "statusText");
+                AssertTrue(hotKey.Registered.HasValue);
+                ClickControl(button);
+                AssertTrue(!hotKey.Registered.HasValue);
+                AssertTrue(hotKey.Capturing);
+
+                // 只有普通键：不合规，停在录制状态且不注册
+                hotKey.CompleteCapture(HotKeyModifiers.None, 0x57);
+                AssertTrue(status.Text.Contains("至少包含 Ctrl"));
+                AssertTrue(button.Text.Contains("请按新组合键"));
+                AssertTrue(hotKey.Capturing);
+                Equal(1, hotKey.RegisterCalls.Count);
+
+                // 被占用：提示原因并保留旧设置，继续录制等待换一个组合
+                hotKey.RegisterResult = HotKeyRegistrationStatus.Occupied;
+                hotKey.CompleteCapture(HotKeyModifiers.Control | HotKeyModifiers.Alt, 0x51);
+                AssertTrue(status.Text.Contains("已被其他程序占用"));
+                EqualString("Alt+W", store.Stored.CenterHotKey);
+                AssertTrue(button.Text.Contains("请按新组合键"));
+                AssertTrue(hotKey.Capturing);
+                AssertTrue(!hotKey.Registered.HasValue);
+
+                // Esc 取消：恢复旧快捷键，保存的值不变
+                hotKey.RegisterResult = HotKeyRegistrationStatus.Success;
+                hotKey.CancelCapture();
+                AssertTrue(hotKey.Registered.HasValue);
+                EqualString("Alt+W", hotKey.Registered.Value.Display);
+                EqualString("快捷键 Alt+W", button.Text);
+                EqualString("Alt+W", store.Stored.CenterHotKey);
+                AssertTrue(!hotKey.Capturing);
+            }
+        }
+
+        private static void MainFormClearsHotKey()
+        {
+            MemoryUserPreferencesStore store = new MemoryUserPreferencesStore();
+            store.Stored.CenterHotKey = "Alt+W";
+            FakeGlobalHotKey hotKey = new FakeGlobalHotKey();
+            using (MainForm form = CreateMainFormWithFakes(new FakeWindowSystem(), hotKey,
+                new UserPreferences(store)))
+            {
+                form.Show();
+                Application.DoEvents();
+                ActionButton button = ReadField<ActionButton>(form, "hotKeyButton");
+                ActionButton clear = ReadField<ActionButton>(form, "clearHotKeyButton");
+                ClickControl(button);
+                AssertTrue(clear.Visible);
+                ClickControl(clear);
+                EqualString("", store.Stored.CenterHotKey);
+                EqualString("快捷键 未设置", button.Text);
+                AssertTrue(!clear.Visible);
+                AssertTrue(!hotKey.Registered.HasValue);
+                AssertTrue(!hotKey.Capturing);
+            }
+        }
+
+        private static void MainFormHotKeyCentersForegroundAndSyncsWithoutChangingSelection()
+        {
+            FakeWindowSystem windows = new FakeWindowSystem();
+            IntPtr alpha = new IntPtr(1);
+            IntPtr beta = new IntPtr(2);
+            windows.Snapshots.Add(new WindowSnapshot(alpha, "Alpha", "a.exe", 800, 600, ""));
+            windows.Snapshots.Add(new WindowSnapshot(beta, "Beta", "b.exe", 640, 480, ""));
+            windows.BoundsByHandle[alpha] = new Rectangle(100, 120, 800, 600);
+            windows.BoundsByHandle[beta] = new Rectangle(20, 30, 640, 480);
+            windows.Foreground = beta;
+            windows.ForegroundTitle = "Beta";
+            windows.ForegroundKind = WindowKind.AppWindow;
+
+            MemoryUserPreferencesStore store = new MemoryUserPreferencesStore();
+            FakeGlobalHotKey hotKey = new FakeGlobalHotKey();
+            using (MainForm form = CreateMainFormWithFakes(windows, hotKey, new UserPreferences(store)))
+            {
+                InvokePrivate(form, "RefreshWindows", false);
+                BufferedListView list = ReadField<BufferedListView>(form, "windowList");
+                list.SelectedIndex = 0;
+                TextBox widthInput = ReadField<TextBox>(form, "widthInput");
+                TextBox heightInput = ReadField<TextBox>(form, "heightInput");
+                EqualString("800", widthInput.Text);
+                EqualString("600", heightInput.Text);
+
+                hotKey.Press();
+
+                AssertTrue(windows.LastMovedHandle == beta);
+                Equal(1, windows.MoveCalls);
+                Equal(640, windows.LastTarget.Left);
+                Equal(280, windows.LastTarget.Top);
+                Equal(0, list.SelectedIndex);
+                EqualString("800", widthInput.Text);
+                EqualString("600", heightInput.Text);
+                EqualString("已将 Beta 居中", ReadField<Label>(form, "statusText").Text);
+                WindowItem betaItem = list.Items[1] as WindowItem;
+                AssertTrue(betaItem != null && betaItem.Width == 640 && betaItem.Height == 480);
+            }
+        }
+
+        private static void MainFormHotKeyIgnoresOwnForeground()
+        {
+            FakeWindowSystem windows = new FakeWindowSystem();
+            windows.Foreground = new IntPtr(55);
+            windows.ForegroundKind = WindowKind.OwnWindow;
+            FakeGlobalHotKey hotKey = new FakeGlobalHotKey();
+            using (MainForm form = CreateMainFormWithFakes(windows, hotKey,
+                new UserPreferences(new MemoryUserPreferencesStore())))
+            {
+                hotKey.Press();
+                Equal(0, windows.MoveCalls);
+                Equal(0, windows.RestoreCalls);
+                AssertTrue(ReadField<Label>(form, "statusText").Text.Contains("本工具"));
+            }
+        }
+
+        private static void MainFormClosesToTrayAndExitsFromTrayMenu()
+        {
+            MemoryUserPreferencesStore store = new MemoryUserPreferencesStore();
+            FakeGlobalHotKey hotKey = new FakeGlobalHotKey();
+            MainForm form = CreateMainFormWithFakes(new FakeWindowSystem(), hotKey,
+                new UserPreferences(store));
+            try
+            {
+                form.Show();
+                Application.DoEvents();
+                AssertTrue(form.Visible);
+                form.Close();
+                Application.DoEvents();
+                AssertTrue(!form.IsDisposed);
+                AssertTrue(!form.Visible);
+                AssertTrue(store.Stored.TrayHintShown);
+                AssertTrue(!hotKey.Disposed);
+
+                InvokePrivate(form, "ShowMainWindowFromTray");
+                Application.DoEvents();
+                AssertTrue(form.Visible);
+
+                InvokePrivate(form, "ExitApplication");
+                Application.DoEvents();
+                AssertTrue(form.IsDisposed);
+                AssertTrue(hotKey.Disposed);
+            }
+            finally
+            {
+                if (!form.IsDisposed) form.Dispose();
+            }
+        }
+
+        private static T ReadField<T>(object target, string name)
+        {
+            FieldInfo field = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+            if (field == null) throw new Exception("missing field " + name);
+            return (T)field.GetValue(target);
+        }
+
+        private static void ClickControl(Control control)
+        {
+            MethodInfo onClick = typeof(Control).GetMethod("OnClick",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            onClick.Invoke(control, new object[] { EventArgs.Empty });
+        }
+
+        private static object InvokePrivate(object target, string methodName, params object[] args)
+        {
+            MethodInfo method = target.GetType().GetMethod(methodName,
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            if (method == null) throw new Exception("missing method " + methodName);
+            return method.Invoke(target, args);
         }
 
         private static void ResizePreviewDrawsAllStates()
@@ -670,16 +1104,171 @@ namespace WindowResizerTests
 
     internal sealed class MemoryUserPreferencesStore : IUserPreferencesStore
     {
-        public bool Value;
+        public StoredUserPreferences Stored = new StoredUserPreferences();
+        public bool FailOnSave;
 
-        public bool LoadCenterAfterResize()
+        public StoredUserPreferences Load()
         {
-            return Value;
+            return Copy(Stored);
         }
 
-        public void SaveCenterAfterResize(bool enabled)
+        public void Save(StoredUserPreferences preferences)
         {
-            Value = enabled;
+            if (FailOnSave) throw new IOException("模拟写盘失败");
+            Stored = Copy(preferences);
+        }
+
+        private static StoredUserPreferences Copy(StoredUserPreferences source)
+        {
+            return new StoredUserPreferences
+            {
+                CenterAfterResize = source.CenterAfterResize,
+                CenterHotKey = source.CenterHotKey ?? "",
+                TrayHintShown = source.TrayHintShown
+            };
+        }
+    }
+
+    internal sealed class FakeWindowSystem : IWindowSystem
+    {
+        public readonly List<WindowSnapshot> Snapshots = new List<WindowSnapshot>();
+        public readonly Dictionary<IntPtr, Rectangle> BoundsByHandle = new Dictionary<IntPtr, Rectangle>();
+        public IntPtr Foreground = IntPtr.Zero;
+        public WindowKind ForegroundKind = WindowKind.AppWindow;
+        public string ForegroundTitle = "";
+        public Rectangle Area = new Rectangle(0, 0, 1920, 1040);
+        public Rectangle DefaultBounds = new Rectangle(100, 120, 800, 600);
+        public bool Responsive = true;
+        public bool ExistsResult = true;
+        public WindowMoveFailure MoveFailure = WindowMoveFailure.None;
+        public int RestoreCalls;
+        public int MoveCalls;
+        public IntPtr LastMovedHandle;
+        public Rectangle LastTarget;
+
+        public IList<WindowSnapshot> EnumerateWindows(IntPtr ownWindow)
+        {
+            return Snapshots;
+        }
+
+        public IntPtr ForegroundWindow()
+        {
+            return Foreground;
+        }
+
+        public WindowKind ClassifyWindow(IntPtr window, IntPtr ownWindow)
+        {
+            if (window == IntPtr.Zero) return WindowKind.Missing;
+            return window == Foreground ? ForegroundKind : WindowKind.Missing;
+        }
+
+        public string WindowTitle(IntPtr window)
+        {
+            return window == Foreground ? ForegroundTitle : "窗口";
+        }
+
+        public Rectangle WorkArea(IntPtr window)
+        {
+            return Area;
+        }
+
+        public bool Exists(IntPtr window)
+        {
+            return ExistsResult && window != IntPtr.Zero;
+        }
+
+        public bool IsResponsive(IntPtr window)
+        {
+            return Responsive;
+        }
+
+        public Rectangle WindowBounds(IntPtr window)
+        {
+            Rectangle bounds;
+            if (BoundsByHandle.TryGetValue(window, out bounds)) return bounds;
+            return DefaultBounds;
+        }
+
+        public void RestoreForAction(IntPtr window)
+        {
+            RestoreCalls++;
+        }
+
+        public WindowMoveResult Move(IntPtr window, Rectangle target)
+        {
+            MoveCalls++;
+            LastMovedHandle = window;
+            LastTarget = target;
+            if (MoveFailure != WindowMoveFailure.None)
+                return new WindowMoveResult(false, MoveFailure);
+            BoundsByHandle[window] = target;
+            return new WindowMoveResult(true, WindowMoveFailure.None);
+        }
+    }
+
+    internal sealed class FakeGlobalHotKey : IGlobalHotKey
+    {
+        public readonly List<string> RegisterCalls = new List<string>();
+        public HotKeyRegistrationStatus RegisterResult = HotKeyRegistrationStatus.Success;
+        public HotKeyGesture? Registered;
+        public bool Capturing;
+        public bool BeginCaptureResult = true;
+        public int BeginCaptureCalls;
+        public bool Disposed;
+
+        public event EventHandler Pressed;
+        public event EventHandler<HotKeyCaptureEventArgs> CaptureCompleted;
+
+        public HotKeyRegistrationStatus Register(HotKeyGesture gesture)
+        {
+            RegisterCalls.Add(gesture.Display);
+            HotKeyRegistrationStatus result = RegisterResult;
+            Registered = result == HotKeyRegistrationStatus.Success ? (HotKeyGesture?)gesture : null;
+            return result;
+        }
+
+        public void Unregister()
+        {
+            Registered = null;
+        }
+
+        public bool BeginCapture()
+        {
+            BeginCaptureCalls++;
+            Capturing = BeginCaptureResult;
+            return BeginCaptureResult;
+        }
+
+        public void EndCapture()
+        {
+            Capturing = false;
+        }
+
+        public void Press()
+        {
+            EventHandler handler = Pressed;
+            if (handler != null) handler(this, EventArgs.Empty);
+        }
+
+        public void CompleteCapture(HotKeyModifiers modifiers, int keyCode)
+        {
+            Capturing = false;
+            EventHandler<HotKeyCaptureEventArgs> handler = CaptureCompleted;
+            if (handler != null) handler(this, new HotKeyCaptureEventArgs(false, modifiers, keyCode));
+        }
+
+        public void CancelCapture()
+        {
+            Capturing = false;
+            EventHandler<HotKeyCaptureEventArgs> handler = CaptureCompleted;
+            if (handler != null) handler(this, new HotKeyCaptureEventArgs(true, HotKeyModifiers.None, 0x1B));
+        }
+
+        public void Dispose()
+        {
+            Registered = null;
+            Capturing = false;
+            Disposed = true;
         }
     }
 }

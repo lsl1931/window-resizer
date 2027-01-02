@@ -1,6 +1,6 @@
 # WindowResizer UI and Release Implementation Plan
 
-> 历史记录：本文写于早期版本，文中的版本号只代表当时的状态。当前版本和发布规则以仓库根目录的 `version.txt` 与 README 为准。
+> 历史记录：本文写于早期版本，文中的版本号、步骤和勾选状态只代表当时的实施计划，不得据此判断当前是否完成或通过验收。当前有效需求见[窗口分辨率助手需求说明](../../requirements.md)，版本以仓库根目录的 `version.txt` 为准；README 只负责介绍和上手。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

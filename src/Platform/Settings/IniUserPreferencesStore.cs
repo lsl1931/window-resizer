@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Text;
 using WindowResizer.Application.Ports;
@@ -8,6 +8,8 @@ namespace WindowResizer.Platform.Settings
     internal sealed class IniUserPreferencesStore : IUserPreferencesStore
     {
         private const string CenterKey = "centerAfterResize";
+        private const string HotKeyKey = "centerHotKey";
+        private const string TrayHintKey = "trayHintShown";
         private readonly string settingsPath;
 
         public IniUserPreferencesStore()
@@ -30,11 +32,12 @@ namespace WindowResizer.Platform.Settings
             return Path.Combine(Path.Combine(root, "WindowResizer"), "settings.ini");
         }
 
-        public bool LoadCenterAfterResize()
+        public StoredUserPreferences Load()
         {
+            StoredUserPreferences preferences = new StoredUserPreferences();
             try
             {
-                if (!File.Exists(settingsPath)) return false;
+                if (!File.Exists(settingsPath)) return preferences;
                 foreach (string raw in File.ReadAllLines(settingsPath, Encoding.UTF8))
                 {
                     string line = raw.Trim();
@@ -42,28 +45,37 @@ namespace WindowResizer.Platform.Settings
                     int equals = line.IndexOf('=');
                     if (equals <= 0) continue;
                     string key = line.Substring(0, equals).Trim();
-                    if (!string.Equals(key, CenterKey, StringComparison.OrdinalIgnoreCase)) continue;
                     string value = line.Substring(equals + 1).Trim();
-                    return value == "1" ||
-                        string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+                    if (string.Equals(key, CenterKey, StringComparison.OrdinalIgnoreCase))
+                        preferences.CenterAfterResize = value == "1" ||
+                            string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+                    else if (string.Equals(key, HotKeyKey, StringComparison.OrdinalIgnoreCase))
+                        preferences.CenterHotKey = value;
+                    else if (string.Equals(key, TrayHintKey, StringComparison.OrdinalIgnoreCase))
+                        preferences.TrayHintShown = value == "1" ||
+                            string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
                 }
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
-            return false;
+            return preferences;
         }
 
-        public void SaveCenterAfterResize(bool enabled)
+        public void Save(StoredUserPreferences preferences)
         {
+            if (preferences == null) throw new ArgumentNullException("preferences");
             string directory = Path.GetDirectoryName(settingsPath);
             if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
 
             string tempPath = settingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                File.WriteAllText(tempPath,
-                    CenterKey + "=" + (enabled ? "true" : "false") + Environment.NewLine,
-                    new UTF8Encoding(false));
+                StringBuilder content = new StringBuilder();
+                content.Append(CenterKey + "=" + (preferences.CenterAfterResize ? "true" : "false") + Environment.NewLine);
+                if (!string.IsNullOrEmpty(preferences.CenterHotKey))
+                    content.Append(HotKeyKey + "=" + preferences.CenterHotKey + Environment.NewLine);
+                content.Append(TrayHintKey + "=" + (preferences.TrayHintShown ? "true" : "false") + Environment.NewLine);
+                File.WriteAllText(tempPath, content.ToString(), new UTF8Encoding(false));
                 if (File.Exists(settingsPath))
                     File.Replace(tempPath, settingsPath, null);
                 else

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -2079,6 +2079,7 @@ namespace WindowResizer
         private readonly IWindowIconSource iconSource;
         private readonly UpdateService updateService;
         private readonly UserPreferences preferences;
+        private readonly IGlobalHotKey globalHotKey;
         private static readonly Size[] Presets43 =
         {
             new Size(1920, 1440), new Size(1600, 1200), new Size(1280, 960)
@@ -2096,6 +2097,8 @@ namespace WindowResizer
         private readonly Label centerHelp = Ui.Label("", 9F, Palette.Muted);
         private readonly ActionButton updateButton = new ActionButton(ButtonVisualKind.Quiet, "检查更新");
         private readonly ActionButton refreshButton = new ActionButton(ButtonVisualKind.Quiet, "刷新列表");
+        private readonly ActionButton hotKeyButton = new ActionButton(ButtonVisualKind.Quiet, "快捷键 未设置");
+        private readonly ActionButton clearHotKeyButton = new ActionButton(ButtonVisualKind.Quiet, "清除");
         private readonly ActionButton applyButton = new ActionButton(ButtonVisualKind.Primary, "应用分辨率");
         private readonly ActionButton centerButton = new ActionButton(ButtonVisualKind.Secondary, "仅居中");
         private readonly Label statusText = Ui.Label("请选择一个窗口开始", 9.5F, Palette.Muted);
@@ -2103,6 +2106,13 @@ namespace WindowResizer
         private readonly ResizePreview resizePreview = new ResizePreview();
         private readonly List<PresetButton> presetButtons = new List<PresetButton>();
         private readonly List<Font> ownedFonts = new List<Font>();
+        private NotifyIcon trayIcon;
+        private ContextMenuStrip trayMenu;
+        private bool exitingApplication;
+        private bool hotKeyRecording;
+        private bool hotKeyEffective;
+        private HotKeyGesture? activeHotKey;
+        private bool resourcesReleased;
 
         // 列表行悬停与选中过渡状态（按行索引平滑插值）
         private sealed class RowTone
@@ -2132,15 +2142,16 @@ namespace WindowResizer
         private Font iconFallbackFont = Ui.Font(10F, FontStyle.Bold);
 
         internal MainForm(WindowAdjustmentService windowService, IWindowIconSource iconSource,
-            UpdateService updateService, UserPreferences preferences)
+            UpdateService updateService, UserPreferences preferences, IGlobalHotKey globalHotKey)
         {
             this.windowService = windowService;
             this.iconSource = iconSource;
             this.updateService = updateService;
             this.preferences = preferences;
+            this.globalHotKey = globalHotKey;
             centerCheck.Checked = preferences.CenterAfterResize;
             centerCheck.SyncImmediate();
-            Text = "窗口分辨率助手";
+            Text = SingleInstanceProtocol.MainWindowTitle;
             ClientSize = new Size(1040, 676);
             MinimumSize = new Size(920, 640);
             StartPosition = FormStartPosition.CenterScreen;
@@ -2238,6 +2249,13 @@ namespace WindowResizer
             };
             FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
+                if (!exitingApplication && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    HideToTray();
+                    return;
+                }
+                if (hotKeyRecording) CancelHotKeyRecording();
                 checkingUpdate = false;
                 updatingInProgress = false;
                 updateButton.SetSpinning(false);
@@ -2246,10 +2264,24 @@ namespace WindowResizer
             };
             FormClosed += delegate
             {
+                ReleaseTrayAndHotKey();
                 foreach (Font f in ownedFonts) f.Dispose();
                 iconSource.Clear();
             };
             SetSelected(false);
+            InitializeTray();
+            this.globalHotKey.Pressed += OnGlobalHotKeyPressed;
+            this.globalHotKey.CaptureCompleted += OnHotKeyCaptureCompleted;
+            Deactivate += delegate { if (hotKeyRecording) CancelHotKeyRecording(); };
+            activeHotKey = preferences.CenterHotKey;
+            RestoreActiveHotKey(true);
+            UpdateHotKeyButton();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) ReleaseTrayAndHotKey();
+            base.Dispose(disposing);
         }
 
 
@@ -2282,10 +2314,13 @@ namespace WindowResizer
             layout.BackColor = Color.Transparent;
             layout.Padding = new Padding(20, 0, 20, 0);
             layout.Margin = new Padding(0);
-            layout.ColumnCount = 4;
+            layout.ColumnCount = 7;
             layout.RowCount = 1;
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 8));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 8));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -2312,9 +2347,24 @@ namespace WindowResizer
             refreshButton.AccessibleName = "刷新";
             refreshButton.Click += delegate { RefreshWindows(true); };
 
+            hotKeyButton.Anchor = AnchorStyles.Right;
+            hotKeyButton.Size = new Size(132, 30);
+            hotKeyButton.Margin = new Padding(0);
+            hotKeyButton.AccessibleName = "设置全局快捷键";
+            hotKeyButton.Click += delegate { StartHotKeyRecording(); };
+
+            clearHotKeyButton.Anchor = AnchorStyles.Right;
+            clearHotKeyButton.Size = new Size(56, 30);
+            clearHotKeyButton.Margin = new Padding(8, 0, 0, 0);
+            clearHotKeyButton.AccessibleName = "清除快捷键";
+            clearHotKeyButton.Visible = false;
+            clearHotKeyButton.Click += delegate { ClearHotKey(); };
+
             layout.Controls.Add(version, 0, 0);
-            layout.Controls.Add(updateButton, 1, 0);
-            layout.Controls.Add(refreshButton, 3, 0);
+            layout.Controls.Add(hotKeyButton, 1, 0);
+            layout.Controls.Add(clearHotKeyButton, 2, 0);
+            layout.Controls.Add(updateButton, 4, 0);
+            layout.Controls.Add(refreshButton, 6, 0);
             bar.Controls.Add(layout);
             return bar;
         }
@@ -2851,6 +2901,11 @@ namespace WindowResizer
             const int WM_SIZING = 0x0214;
             const int WM_EXITSIZEMOVE = 0x0232;
             const int WM_WINDOWPOSCHANGED = 0x0047;
+            if (m.Msg == SingleInstanceProtocol.ShowMainWindowMessage)
+            {
+                ShowMainWindowFromTray();
+                return;
+            }
             base.WndProc(ref m);
             if (m.Msg == WM_SIZING || m.Msg == WM_EXITSIZEMOVE || m.Msg == WM_WINDOWPOSCHANGED)
             {
@@ -3069,8 +3124,8 @@ namespace WindowResizer
                 else
                 {
                     SetStatus(outcome.Status == WindowActionStatus.PermissionDenied
-                        ? "权限不足：请以管理员身份运行后再调整"
-                        : "调整失败，窗口可能已关闭", true);
+                        ? "无法调整该受保护窗口：系统拒绝了操作"
+                        : "调整失败，请刷新列表后重试，或检查目标窗口是否受保护", true);
                 }
                 return;
             }
@@ -3135,12 +3190,286 @@ namespace WindowResizer
                 else
                 {
                     SetStatus(outcome.Status == WindowActionStatus.PermissionDenied
-                        ? "权限不足：请以管理员身份运行后再调整"
-                        : "居中失败，窗口可能已关闭", true);
+                        ? "无法调整该受保护窗口：系统拒绝了操作"
+                        : "居中失败，请刷新列表后重试，或检查目标窗口是否受保护", true);
                 }
                 return;
             }
             SetStatus("已将 " + ShortTitle(item.Title) + " 居中，尺寸保持不变", false);
+        }
+
+        private void InitializeTray()
+        {
+            trayMenu = new ContextMenuStrip();
+            ToolStripMenuItem showItem = new ToolStripMenuItem("显示主界面");
+            showItem.Click += delegate { ShowMainWindowFromTray(); };
+            ToolStripMenuItem exitItem = new ToolStripMenuItem("退出");
+            exitItem.Click += delegate { ExitApplication(); };
+            trayMenu.Items.Add(showItem);
+            trayMenu.Items.Add(exitItem);
+
+            trayIcon = new NotifyIcon();
+            trayIcon.Icon = Icon != null ? Icon : SystemIcons.Application;
+            trayIcon.Text = SingleInstanceProtocol.MainWindowTitle;
+            trayIcon.ContextMenuStrip = trayMenu;
+            trayIcon.DoubleClick += delegate { ShowMainWindowFromTray(); };
+            trayIcon.MouseClick += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) ShowMainWindowFromTray();
+            };
+            trayIcon.Visible = true;
+        }
+
+        private void ShowMainWindowFromTray()
+        {
+            if (IsDisposed) return;
+            if (!Visible) Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            BringToFront();
+        }
+
+        private void HideToTray()
+        {
+            if (hotKeyRecording) CancelHotKeyRecording();
+            Hide();
+            if (!preferences.TrayHintShown)
+            {
+                try { preferences.MarkTrayHintShown(); }
+                catch { }
+                ShowTrayBalloon("窗口分辨率助手仍在后台运行",
+                    "点关闭后程序已收起到托盘，快捷键持续有效。右键托盘图标可选择“退出”。",
+                    ToolTipIcon.Info);
+            }
+        }
+
+        private void ExitApplication()
+        {
+            exitingApplication = true;
+            Close();
+        }
+
+        private void ShowTrayBalloon(string title, string text, ToolTipIcon icon)
+        {
+            if (trayIcon == null) return;
+            try { trayIcon.ShowBalloonTip(5000, title, text, icon); }
+            catch { }
+        }
+
+        private void RestoreActiveHotKey(bool notifyOnFailure)
+        {
+            hotKeyEffective = false;
+            if (!activeHotKey.HasValue) return;
+            HotKeyRegistrationStatus status = globalHotKey.Register(activeHotKey.Value);
+            hotKeyEffective = status == HotKeyRegistrationStatus.Success;
+            if (!hotKeyEffective && notifyOnFailure)
+            {
+                ShowTrayBalloon("快捷键未生效",
+                    "快捷键 " + activeHotKey.Value.Display + (status == HotKeyRegistrationStatus.Occupied
+                        ? " 已被其他程序占用。点击顶栏的快捷键按钮可重新设置。"
+                        : " 暂时无法注册，可能被系统或其他程序占用。点击顶栏的快捷键按钮可重新设置。"),
+                    ToolTipIcon.Warning);
+            }
+        }
+
+        private void UpdateHotKeyButton()
+        {
+            string text;
+            if (hotKeyRecording) text = "请按新组合键…（Esc 取消）";
+            else if (!activeHotKey.HasValue) text = "快捷键 未设置";
+            else if (hotKeyEffective) text = "快捷键 " + activeHotKey.Value.Display;
+            else text = "快捷键 " + activeHotKey.Value.Display + "（未生效）";
+
+            hotKeyButton.Text = text;
+            hotKeyButton.AccessibleName = hotKeyRecording
+                ? "正在录制快捷键，按 Esc 取消"
+                : "设置全局快捷键，当前" + (activeHotKey.HasValue ? activeHotKey.Value.Display : "未设置");
+            Size textSize = TextRenderer.MeasureText(text, hotKeyButton.Font, new Size(2000, 200),
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            hotKeyButton.Size = new Size(Math.Max(96, textSize.Width + 28), 30);
+            clearHotKeyButton.Visible = hotKeyRecording;
+            hotKeyButton.Invalidate();
+        }
+
+        private void StartHotKeyRecording()
+        {
+            if (hotKeyRecording || exitingApplication) return;
+            if (hotKeyEffective) globalHotKey.Unregister();
+            hotKeyEffective = false;
+            if (!globalHotKey.BeginCapture())
+            {
+                RestoreActiveHotKey(true);
+                UpdateHotKeyButton();
+                SetStatus("无法开始录制快捷键，请稍后重试", true);
+                return;
+            }
+            hotKeyRecording = true;
+            UpdateHotKeyButton();
+            hotKeyButton.Focus();
+            SetStatus("请按下新的快捷键组合：至少包含 Ctrl、Alt 或 Win 之一；按 Esc 取消", false);
+        }
+
+        private void CancelHotKeyRecording()
+        {
+            if (!hotKeyRecording) return;
+            globalHotKey.EndCapture();
+            hotKeyRecording = false;
+            RestoreActiveHotKey(true);
+            UpdateHotKeyButton();
+            SetStatus("已取消修改快捷键", false);
+        }
+
+        private void RestartHotKeyCapture()
+        {
+            if (!globalHotKey.BeginCapture())
+            {
+                hotKeyRecording = false;
+                RestoreActiveHotKey(true);
+                UpdateHotKeyButton();
+                SetStatus("无法继续录制快捷键，已保留原设置", true);
+            }
+        }
+
+        private void OnHotKeyCaptureCompleted(object sender, HotKeyCaptureEventArgs e)
+        {
+            if (!hotKeyRecording) return;
+            if (e.Cancelled)
+            {
+                CancelHotKeyRecording();
+                return;
+            }
+            HotKeyGesture gesture;
+            if (!HotKeyGesture.TryCreate(e.Modifiers, e.KeyCode, out gesture))
+            {
+                SetStatus("快捷键需至少包含 Ctrl、Alt 或 Win 之一，并加一个普通键（A–Z、0–9、F1–F24、方向键等）；按 Esc 取消", true);
+                RestartHotKeyCapture();
+                return;
+            }
+            HotKeyRegistrationStatus status = globalHotKey.Register(gesture);
+            if (status != HotKeyRegistrationStatus.Success)
+            {
+                SetStatus(status == HotKeyRegistrationStatus.Occupied
+                    ? "快捷键 " + gesture.Display + " 已被其他程序占用，请换一个组合；按 Esc 保留原设置"
+                    : "快捷键 " + gesture.Display + " 无法注册，请换一个组合；按 Esc 保留原设置", true);
+                RestartHotKeyCapture();
+                return;
+            }
+            hotKeyRecording = false;
+            activeHotKey = gesture;
+            hotKeyEffective = true;
+            UpdateHotKeyButton();
+            try
+            {
+                preferences.SetCenterHotKey(gesture);
+                SetStatus("快捷键已设为 " + gesture.Display + "，收起窗口后仍可使用", false);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("快捷键已设为 " + gesture.Display + "，但未能保存设置，下次启动需重新设置：" + ex.Message, true);
+            }
+        }
+
+        private void ClearHotKey()
+        {
+            if (!hotKeyRecording) return;
+            globalHotKey.EndCapture();
+            hotKeyRecording = false;
+            activeHotKey = null;
+            hotKeyEffective = false;
+            UpdateHotKeyButton();
+            try
+            {
+                preferences.SetCenterHotKey(null);
+                SetStatus("已清除快捷键，按键不再生效；可随时点击顶栏重新设置", false);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("本次会话已清除快捷键，但未能保存设置，下次启动仍会沿用原快捷键：" + ex.Message, true);
+            }
+        }
+
+        private void OnGlobalHotKeyPressed(object sender, EventArgs e)
+        {
+            if (hotKeyRecording || exitingApplication) return;
+            ForegroundCenterOutcome outcome = windowService.CenterForegroundWindow(Handle);
+            ApplyForegroundCenterOutcome(outcome);
+        }
+
+        private void ApplyForegroundCenterOutcome(ForegroundCenterOutcome outcome)
+        {
+            if (outcome.Status == ForegroundCenterStatus.Success)
+            {
+                IntPtr target = outcome.TargetWindow;
+                Rectangle after = outcome.BoundsAfter;
+                bool wasSelected = selectedHandle != IntPtr.Zero && selectedHandle == target;
+                ReplaceWindowItemSnapshot(target, after);
+                if (wasSelected)
+                {
+                    updatingInputs = true;
+                    widthInput.Text = Math.Max(1, Math.Min(10000, after.Width)).ToString();
+                    heightInput.Text = Math.Max(1, Math.Min(10000, after.Height)).ToString();
+                    updatingInputs = false;
+                }
+                string title = ShortTitle(windowService.WindowTitle(target));
+                if (string.IsNullOrEmpty(title)) title = "前台窗口";
+                SetStatus("已将 " + title + " 居中", false);
+                return;
+            }
+            string message = ForegroundCenterMessage(outcome.Status);
+            SetStatus(message, true);
+            ShowTrayBalloon("快捷键未执行", message, ToolTipIcon.Warning);
+        }
+
+        private static string ForegroundCenterMessage(ForegroundCenterStatus status)
+        {
+            switch (status)
+            {
+                case ForegroundCenterStatus.OwnWindow:
+                    return "当前前台是本工具，未执行居中。请先切换到要居中的窗口再按快捷键。";
+                case ForegroundCenterStatus.SystemShell:
+                    return "当前前台是桌面、任务栏或开始菜单等系统界面，只对普通应用窗口生效。";
+                case ForegroundCenterStatus.NotAppWindow:
+                    return "当前前台不是可调整的应用窗口（例如无标题的系统弹层或工具窗口），未执行居中。";
+                case ForegroundCenterStatus.WindowUnavailable:
+                    return "前台窗口已关闭或无响应，未执行居中。";
+                case ForegroundCenterStatus.PermissionDenied:
+                    return "无法调整该受保护窗口：系统拒绝了操作。";
+                case ForegroundCenterStatus.MoveFailed:
+                    return "居中失败，请稍后重试或检查目标窗口状态。";
+                default:
+                    return "没有找到可居中的前台窗口，未执行居中。";
+            }
+        }
+
+        private void ReleaseTrayAndHotKey()
+        {
+            if (resourcesReleased) return;
+            resourcesReleased = true;
+            if (globalHotKey != null)
+            {
+                globalHotKey.Pressed -= OnGlobalHotKeyPressed;
+                globalHotKey.CaptureCompleted -= OnHotKeyCaptureCompleted;
+                try { globalHotKey.Unregister(); }
+                catch { }
+                try { globalHotKey.EndCapture(); }
+                catch { }
+                try { globalHotKey.Dispose(); }
+                catch { }
+            }
+            if (trayIcon != null)
+            {
+                try { trayIcon.Visible = false; }
+                catch { }
+                try { trayIcon.Dispose(); }
+                catch { }
+                trayIcon = null;
+            }
+            if (trayMenu != null)
+            {
+                try { trayMenu.Dispose(); }
+                catch { }
+                trayMenu = null;
+            }
         }
 
         private void CheckForUpdate()
@@ -3362,6 +3691,7 @@ namespace WindowResizer
             }
 
             updatingInProgress = false;
+            exitingApplication = true;
             Close();
         }
     }

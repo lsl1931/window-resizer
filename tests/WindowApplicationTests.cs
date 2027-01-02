@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using WindowResizer.Application.Ports;
@@ -20,6 +20,13 @@ namespace WindowResizerApplicationTests
             Run("窗口业务：窗口消失时不碰窗口", MissingWindowIsNotTouched);
             Run("窗口业务：窗口无响应时不碰窗口", UnresponsiveWindowIsNotTouched);
             Run("窗口业务：列表来自窗口系统接口", EnumerationComesFromGateway);
+            Run("快捷键业务：前台普通窗口只居中并返回目标", ForegroundAppWindowIsCentered);
+            Run("快捷键业务：前台是本工具时不碰窗口", ForegroundOwnWindowIsNotTouched);
+            Run("快捷键业务：前台是桌面或任务栏时不碰窗口", ForegroundSystemShellIsNotTouched);
+            Run("快捷键业务：前台不是应用窗口时不碰窗口", ForegroundNonAppWindowIsNotTouched);
+            Run("快捷键业务：没有前台窗口时不碰窗口", MissingForegroundWindowIsNotTouched);
+            Run("快捷键业务：前台窗口权限不足时返回明确结果", ForegroundPermissionDeniedIsExplicit);
+            Run("快捷键业务：前台窗口无响应时不碰窗口", ForegroundUnresponsiveWindowIsNotTouched);
             Console.WriteLine(failures == 0 ? "PASS" : "FAIL " + failures);
             return failures == 0 ? 0 : 1;
         }
@@ -116,6 +123,90 @@ namespace WindowResizerApplicationTests
             AssertTrue(snapshots[1].Title == "Beta");
         }
 
+        private static FakeWindowSystem ForegroundFake(WindowKind kind)
+        {
+            FakeWindowSystem fake = new FakeWindowSystem();
+            fake.ForegroundHandle = new IntPtr(7);
+            fake.ForegroundKind = kind;
+            fake.Title = "记事本";
+            return fake;
+        }
+
+        private static void ForegroundAppWindowIsCentered()
+        {
+            FakeWindowSystem fake = ForegroundFake(WindowKind.AppWindow);
+            WindowAdjustmentService service = new WindowAdjustmentService(fake);
+            ForegroundCenterOutcome outcome = service.CenterForegroundWindow(new IntPtr(99));
+
+            AssertTrue(outcome.Status == ForegroundCenterStatus.Success);
+            AssertTrue(outcome.TargetWindow == new IntPtr(7));
+            AssertTrue(fake.RestoreCalls == 1);
+            AssertTrue(fake.MoveCalls == 1);
+            Equal(560, fake.LastTarget.Left);
+            Equal(220, fake.LastTarget.Top);
+            Equal(800, fake.LastTarget.Width);
+            Equal(600, fake.LastTarget.Height);
+            Equal(800, outcome.BoundsAfter.Width);
+            Equal(600, outcome.BoundsAfter.Height);
+            EqualString("记事本", service.WindowTitle(new IntPtr(7)));
+        }
+
+        private static void ForegroundOwnWindowIsNotTouched()
+        {
+            FakeWindowSystem fake = ForegroundFake(WindowKind.OwnWindow);
+            WindowAdjustmentService service = new WindowAdjustmentService(fake);
+            ForegroundCenterOutcome outcome = service.CenterForegroundWindow(new IntPtr(99));
+            AssertTrue(outcome.Status == ForegroundCenterStatus.OwnWindow);
+            AssertTrue(fake.RestoreCalls == 0 && fake.MoveCalls == 0);
+        }
+
+        private static void ForegroundSystemShellIsNotTouched()
+        {
+            FakeWindowSystem fake = ForegroundFake(WindowKind.SystemShell);
+            WindowAdjustmentService service = new WindowAdjustmentService(fake);
+            ForegroundCenterOutcome outcome = service.CenterForegroundWindow(new IntPtr(99));
+            AssertTrue(outcome.Status == ForegroundCenterStatus.SystemShell);
+            AssertTrue(fake.RestoreCalls == 0 && fake.MoveCalls == 0);
+        }
+
+        private static void ForegroundNonAppWindowIsNotTouched()
+        {
+            FakeWindowSystem fake = ForegroundFake(WindowKind.NonAppWindow);
+            WindowAdjustmentService service = new WindowAdjustmentService(fake);
+            ForegroundCenterOutcome outcome = service.CenterForegroundWindow(new IntPtr(99));
+            AssertTrue(outcome.Status == ForegroundCenterStatus.NotAppWindow);
+            AssertTrue(fake.RestoreCalls == 0 && fake.MoveCalls == 0);
+        }
+
+        private static void MissingForegroundWindowIsNotTouched()
+        {
+            FakeWindowSystem fake = ForegroundFake(WindowKind.Missing);
+            WindowAdjustmentService service = new WindowAdjustmentService(fake);
+            ForegroundCenterOutcome outcome = service.CenterForegroundWindow(new IntPtr(99));
+            AssertTrue(outcome.Status == ForegroundCenterStatus.NoForegroundWindow);
+            AssertTrue(fake.RestoreCalls == 0 && fake.MoveCalls == 0);
+        }
+
+        private static void ForegroundPermissionDeniedIsExplicit()
+        {
+            FakeWindowSystem fake = ForegroundFake(WindowKind.AppWindow);
+            fake.MoveFailure = WindowMoveFailure.AccessDenied;
+            WindowAdjustmentService service = new WindowAdjustmentService(fake);
+            ForegroundCenterOutcome outcome = service.CenterForegroundWindow(new IntPtr(99));
+            AssertTrue(outcome.Status == ForegroundCenterStatus.PermissionDenied);
+            AssertTrue(outcome.BoundsAfter.IsEmpty);
+        }
+
+        private static void ForegroundUnresponsiveWindowIsNotTouched()
+        {
+            FakeWindowSystem fake = ForegroundFake(WindowKind.AppWindow);
+            fake.ResponsiveResult = false;
+            WindowAdjustmentService service = new WindowAdjustmentService(fake);
+            ForegroundCenterOutcome outcome = service.CenterForegroundWindow(new IntPtr(99));
+            AssertTrue(outcome.Status == ForegroundCenterStatus.WindowUnavailable);
+            AssertTrue(fake.RestoreCalls == 0 && fake.MoveCalls == 0);
+        }
+
         private static void Run(string name, Action test)
         {
             try
@@ -140,6 +231,12 @@ namespace WindowResizerApplicationTests
         {
             if (!condition) throw new Exception("assertion failed");
         }
+
+        private static void EqualString(string expected, string actual)
+        {
+            if (expected != actual)
+                throw new Exception("expected \"" + expected + "\", got \"" + actual + "\"");
+        }
     }
 
     internal sealed class FakeWindowSystem : IWindowSystem
@@ -153,10 +250,29 @@ namespace WindowResizerApplicationTests
         public int RestoreCalls;
         public int MoveCalls;
         public Rectangle LastTarget;
+        public IntPtr ForegroundHandle = IntPtr.Zero;
+        public WindowKind ForegroundKind = WindowKind.AppWindow;
+        public string Title = "";
 
         public IList<WindowSnapshot> EnumerateWindows(IntPtr ownWindow)
         {
             return Snapshots;
+        }
+
+        public IntPtr ForegroundWindow()
+        {
+            return ForegroundHandle;
+        }
+
+        public WindowKind ClassifyWindow(IntPtr window, IntPtr ownWindow)
+        {
+            if (window == IntPtr.Zero) return WindowKind.Missing;
+            return window == ForegroundHandle ? ForegroundKind : WindowKind.Missing;
+        }
+
+        public string WindowTitle(IntPtr window)
+        {
+            return Title;
         }
 
         public Rectangle WorkArea(IntPtr window)

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using WindowResizer.Application.WindowAdjustment;
@@ -10,6 +10,15 @@ namespace WindowResizer.Application.Ports
         None,
         AccessDenied,
         Unknown
+    }
+
+    internal enum WindowKind
+    {
+        AppWindow,
+        OwnWindow,
+        SystemShell,
+        NonAppWindow,
+        Missing
     }
 
     internal sealed class WindowMoveResult
@@ -27,6 +36,9 @@ namespace WindowResizer.Application.Ports
     internal interface IWindowSystem
     {
         IList<WindowSnapshot> EnumerateWindows(IntPtr ownWindow);
+        IntPtr ForegroundWindow();
+        WindowKind ClassifyWindow(IntPtr window, IntPtr ownWindow);
+        string WindowTitle(IntPtr window);
         Rectangle WorkArea(IntPtr window);
         bool Exists(IntPtr window);
         bool IsResponsive(IntPtr window);

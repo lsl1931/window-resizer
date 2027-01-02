@@ -1,8 +1,15 @@
-﻿namespace WindowResizer.Application.Ports
+namespace WindowResizer.Application.Ports
 {
+    internal sealed class StoredUserPreferences
+    {
+        public bool CenterAfterResize;
+        public string CenterHotKey = "";
+        public bool TrayHintShown;
+    }
+
     internal interface IUserPreferencesStore
     {
-        bool LoadCenterAfterResize();
-        void SaveCenterAfterResize(bool enabled);
+        StoredUserPreferences Load();
+        void Save(StoredUserPreferences preferences);
     }
 }

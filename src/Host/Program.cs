@@ -1,4 +1,4 @@
-﻿#if !TEST
+#if !TEST
 using System;
 using System.IO;
 using WindowResizer;
@@ -40,7 +40,20 @@ namespace WindowResizer.Host
                 new PowerShellUpdateInstaller(settings.InstallDirectory, settings.RestartExecutablePath));
             UserPreferences preferences = new UserPreferences(new IniUserPreferencesStore());
 
-            FormsApplication.Run(new MainForm(windowService, iconSource, updateService, preferences));
+            using (SingleInstanceGuard guard = SingleInstanceGuard.Acquire(SingleInstanceProtocol.MutexName))
+            {
+                if (!guard.IsFirstInstance)
+                {
+                    SingleInstanceGuard.TryActivateExisting(SingleInstanceProtocol.MainWindowTitle,
+                        SingleInstanceProtocol.ShowMainWindowMessage);
+                    return;
+                }
+                using (Win32GlobalHotKey globalHotKey = new Win32GlobalHotKey())
+                {
+                    FormsApplication.Run(new MainForm(windowService, iconSource, updateService,
+                        preferences, globalHotKey));
+                }
+            }
         }
     }
 }
