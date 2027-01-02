@@ -1,25 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>窗口分辨率助手</title>
   <defs>
-    <linearGradient id="bg" x1="46" y1="22" x2="208" y2="238" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#5B83FF"/>
-      <stop offset="1" stop-color="#2949D1"/>
-    </linearGradient>
-    <linearGradient id="glow" x1="54" y1="42" x2="198" y2="170" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".26"/>
-      <stop offset=".56" stop-color="#FFFFFF" stop-opacity=".02"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    <linearGradient id="tile" x1="96" y1="28" x2="424" y2="486" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1B4068"/>
+      <stop offset="1" stop-color="#0A1B2E"/>
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
-  <rect x="10.5" y="10.5" width="235" height="235" rx="53.5" fill="none" stroke="#FFFFFF" stroke-opacity=".16" stroke-width="3"/>
-  <path d="M30 88C34 49 54 29 93 24H185C218 31 233 51 239 89V154C235 195 214 226 173 235H88C50 228 32 209 24 174V88Z" fill="url(#glow)"/>
-  <rect x="56" y="62" width="144" height="134" rx="21" fill="#FFFFFF" fill-opacity=".10" stroke="#FFFFFF" stroke-width="11"/>
-  <path d="M61.5 98H194.5" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-opacity=".88"/>
-  <g fill="none" stroke="#91E8FF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M105 122V111H116"/>
-    <path d="M151 122V111H140"/>
-    <path d="M105 158V169H116"/>
-    <path d="M151 158V169H140"/>
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#tile)"/>
+  <rect x="18" y="18" width="476" height="476" rx="114" fill="none" stroke="#FFFFFF" stroke-opacity=".14" stroke-width="4"/>
+  <g fill="none" stroke="#F7FAFF" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M84 202V176Q84 140 120 140H228"/>
+    <path d="M284 140H392Q428 140 428 176V202"/>
+    <path d="M84 310V336Q84 372 120 372H228"/>
+    <path d="M284 372H392Q428 372 428 336V310"/>
   </g>
-  <circle cx="128" cy="140" r="7.5" fill="#FFFFFF"/>
+  <rect x="164" y="188" width="184" height="136" rx="30" fill="#FF7A3D"/>
 </svg>
