@@ -19,6 +19,8 @@ DefaultDirName={localappdata}\Programs\WindowResizer
 DefaultGroupName={#AppDisplayName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+; 通知 Windows 外壳重新读取图标与快捷方式，避免升级后仍显示旧图标
+ChangesAssociations=yes
 OutputDir=..\dist\installer
 OutputBaseFilename=WindowResizer-Setup-{#AppVersion}
 SetupIconFile=..\assets\icon.ico

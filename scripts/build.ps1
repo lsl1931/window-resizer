@@ -1,6 +1,11 @@
 ﻿param([switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+# The installer overwrites icon.ico in place; make the shell re-read icons so shortcuts do not keep the old picture.
+$installerScript = Get-Content -Raw -LiteralPath (Join-Path $root 'installer\WindowResizer.iss') -Encoding UTF8
+if ($installerScript -notmatch '(?m)^[ \t]*ChangesAssociations[ \t]*=[ \t]*yes[ \t]*(?:;.*)?\r?$') {
+    throw 'installer\WindowResizer.iss must set ChangesAssociations=yes so Windows refreshes shortcut icons after an update.'
+}
 . (Join-Path $PSScriptRoot 'version.ps1')
 $version = Get-ProjectVersion -Root $root
 & (Join-Path $PSScriptRoot 'check-boundaries.ps1')
